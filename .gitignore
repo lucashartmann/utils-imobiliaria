@@ -15,3 +15,6 @@ logo_detector.py
 test_chavesnamao_extracao.py
 test_multiimob_extracao.py
 test_zapimoveis_extracao.py
+Logos/
+config_ui.json
+perfil_navegador/

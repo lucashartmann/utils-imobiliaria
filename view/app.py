@@ -34,6 +34,9 @@ from typing import Optional
 import tkinter.font as tkfont
 from playwright.sync_api import sync_playwright
 
+from view.automatico import AbaAutomatico
+from view.tema import Tema, caminho_config
+
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif")
 
 
@@ -228,30 +231,29 @@ class NavegadorArquivos(tk.Frame):
 
     def _build_ui(self):
         if self.titulo:
-            tk.Label(self, text=self.titulo, anchor="w", font=("", 10, "bold")).pack(
-                fill="x", padx=8, pady=(4, 2)
+            ttk.Label(self, text=self.titulo, anchor="w", style="Suave.TLabel").pack(
+                fill="x", padx=4, pady=(2, 4)
             )
 
-        barra = tk.Frame(self)
-        barra.pack(fill="x", padx=4, pady=(0, 4))
+        barra = ttk.Frame(self)
+        barra.pack(fill="x", padx=2, pady=(0, 6))
         self._caminho_var = tk.StringVar(value=str(self.raiz))
-        tk.Entry(barra, textvariable=self._caminho_var).pack(
+        ttk.Entry(barra, textvariable=self._caminho_var).pack(
             side="left", fill="x", expand=True, padx=(0, 4)
         )
-        ttk.Button(barra, text="Ir", width=4, command=self._ir_para_raiz).pack(
-            side="left"
-        )
-        tk.Button(
-            barra, text="P", width=2, command=lambda: self._set_thumb_size(32)
-        ).pack(side="left", padx=(6, 2))
-        tk.Button(
-            barra, text="M", width=2, command=lambda: self._set_thumb_size(72)
-        ).pack(side="left", padx=2)
-        tk.Button(
-            barra, text="G", width=2, command=lambda: self._set_thumb_size(112)
-        ).pack(side="left", padx=2)
+        ttk.Button(
+            barra, text="Ir", width=3, style="Mini.TButton", command=self._ir_para_raiz
+        ).pack(side="left")
+        for rotulo, tamanho, espaco in (("P", 32, (8, 2)), ("M", 72, 2), ("G", 112, 2)):
+            ttk.Button(
+                barra,
+                text=rotulo,
+                width=2,
+                style="Mini.TButton",
+                command=lambda t=tamanho: self._set_thumb_size(t),
+            ).pack(side="left", padx=espaco)
 
-        self._scroll = tk.Scrollbar(self, orient="vertical")
+        self._scroll = ttk.Scrollbar(self, orient="vertical")
         self._scroll.pack(side="right", fill="y")
 
         selectmode = "extended" if self.multisselecao else "browse"
@@ -614,14 +616,28 @@ class App:
             "<Control-KP_Subtract>",
         )
 
+        self.tema = Tema(self.root, caminho_config(self.home))
+
+        topo = ttk.Frame(root, padding=(16, 12, 16, 6))
+        topo.pack(fill="x")
+        ttk.Label(topo, text="Removedor de Logos", style="Titulo.TLabel").pack(
+            side="left"
+        )
+        self.botao_tema = ttk.Button(
+            topo, style="Tema.TButton", command=self._alternar_tema
+        )
+        self.botao_tema.pack(side="right")
+
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True)
 
-        self.tab_imagens = tk.Frame(self.tabs)
-        self.tab_anuncio = tk.Frame(self.tabs)
+        self.tab_imagens = ttk.Frame(self.tabs)
+        self.tab_automatico = AbaAutomatico(self.tabs, self, self.tema)
         self.tab_mascara = tk.Frame(self.tabs)
+        self.tab_anuncio = tk.Frame(self.tabs)
 
         self.tabs.add(self.tab_imagens, text="Imagens")
+        self.tabs.add(self.tab_automatico, text="Automático")
         self.tabs.add(self.tab_mascara, text="Máscara")
         self.tabs.add(self.tab_anuncio, text="Anúncio")
 
@@ -629,84 +645,88 @@ class App:
 
         self._anuncio_app = None
         self._mascara_app = None
+        self._abas_indisponiveis = set()
 
-        header = tk.Frame(self.tab_imagens)
-        header.pack(fill="x", padx=5, pady=5)
+        header = ttk.Frame(self.tab_imagens, style="Card.TFrame", padding=(16, 12))
+        header.pack(fill="x", padx=12, pady=(12, 8))
+        header.columnconfigure(1, weight=1)
 
-        tk.Label(header, text="Link do site:").pack(side="left")
+        ttk.Label(header, text="Link do site", style="Card.TLabel").grid(
+            row=0, column=0, sticky="w", padx=(0, 10)
+        )
+        self.input_link = ttk.Entry(header)
+        self.input_link.grid(row=0, column=1, sticky="ew")
 
-        self.input_link = tk.Entry(header)
-
-        self.input_link.pack(side="left", fill="x", expand=True, padx=5)
-
-        tk.Button(
-            header, text="Extrair", command=lambda: self.acao_botao("Extrair")
+        botoes_header = ttk.Frame(header, style="Card.TFrame")
+        botoes_header.grid(row=0, column=2, sticky="e", padx=(10, 0))
+        ttk.Button(
+            botoes_header,
+            text="Extrair",
+            style="Accent.TButton",
+            command=lambda: self.acao_botao("Extrair"),
         ).pack(side="left")
-
-        tk.Button(
-            header, text="Remover Logo", command=lambda: self.acao_botao("Remover Logo")
-        ).pack(side="left")
-
-        tk.Button(
-            header,
+        ttk.Button(
+            botoes_header,
+            text="Remover Logo",
+            command=lambda: self.acao_botao("Remover Logo"),
+        ).pack(side="left", padx=(8, 0))
+        ttk.Button(
+            botoes_header,
             text="Abrir Diretório",
             command=lambda: self.acao_botao("Abrir Diretório"),
-        ).pack(side="left")
+        ).pack(side="left", padx=(8, 0))
 
-        self.nome_pasta = tk.Entry(self.tab_imagens)
-
-        self.nome_pasta.pack(fill="x", padx=5, pady=5)
+        ttk.Label(header, text="Nome da pasta", style="Card.TLabel").grid(
+            row=1, column=0, sticky="w", padx=(0, 10), pady=(8, 0)
+        )
+        self.nome_pasta = ttk.Entry(header)
+        self.nome_pasta.grid(row=1, column=1, sticky="ew", pady=(8, 0))
 
         self.progress = ttk.Progressbar(self.tab_imagens, maximum=100)
-
-        self.progress.pack(fill="x", padx=5, pady=5)
+        self.progress.pack(fill="x", padx=12, pady=(0, 8))
 
         conteudo = ttk.PanedWindow(self.tab_imagens, orient="horizontal")
-        conteudo.pack(fill="both", expand=True)
+        conteudo.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
-        self.frame_antes = tk.LabelFrame(conteudo, text="Imagens", width=540)
-        self.frame_mascaras = tk.LabelFrame(conteudo, text="Máscaras", width=300)
-        self.frame_depois = tk.LabelFrame(conteudo, text="Destino", width=300)
+        self.frame_antes = ttk.LabelFrame(conteudo, text="Imagens", width=540, padding=8)
+        self.frame_mascaras = ttk.LabelFrame(conteudo, text="Máscaras", width=300, padding=8)
+        self.frame_depois = ttk.LabelFrame(conteudo, text="Destino", width=300, padding=8)
 
         conteudo.add(self.frame_antes, weight=3)
         conteudo.add(self.frame_mascaras, weight=1)
         conteudo.add(self.frame_depois, weight=1)
 
-        self.frame_antes.configure(padx=5, pady=5)
-        self.frame_mascaras.configure(padx=5, pady=5)
-        self.frame_depois.configure(padx=5, pady=5)
-
         self.browser_imagens = NavegadorArquivos(
             self.frame_antes,
             self.imagens_path,
-            titulo="Imagens",
+            titulo="",
             multisselecao=True,
         )
         self.browser_imagens.pack(fill="both", expand=True)
         self.grid_imagens_antes = self.browser_imagens
 
-        botoes_antes = tk.Frame(self.frame_antes)
-        botoes_antes.pack(side="bottom", fill="x", pady=5)
-        tk.Button(
+        botoes_antes = ttk.Frame(self.frame_antes)
+        botoes_antes.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(
             botoes_antes,
             text="Escolher Imagens",
             command=lambda: self.acao_botao("Escolher Imagens", self.browser_imagens),
-        ).pack(side="left", padx=5)
-        tk.Button(
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
             botoes_antes,
             text="Limpar Imagens",
             command=lambda: self.acao_botao("Limpar Imagens", self.browser_imagens),
-        ).pack(side="left", padx=5)
-        tk.Button(
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
             botoes_antes,
             text="Atualizar",
             command=self.carregar_imagens,
-        ).pack(side="left", padx=5)
+        ).pack(side="left", padx=(0, 6))
 
         self.browser_mascaras = NavegadorArquivos(
             self.frame_mascaras,
             self.mascaras_path,
-            titulo="Máscaras",
+            titulo="",
             multisselecao=False,
         )
         self.browser_mascaras.pack(fill="both", expand=True)
@@ -717,49 +737,86 @@ class App:
             "<<TreeviewSelect>>", self._atualizar_mascara_selecionada
         )
 
-        botoes_mascaras = tk.Frame(self.frame_mascaras)
-        botoes_mascaras.pack(side="bottom", fill="x", pady=5)
-        tk.Button(
+        botoes_mascaras = ttk.Frame(self.frame_mascaras)
+        botoes_mascaras.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(
             botoes_mascaras,
             text="Escolher Imagens",
             command=lambda: self.acao_botao("Escolher Imagens", self.browser_mascaras),
-        ).pack(side="left", padx=5)
-        tk.Button(
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
             botoes_mascaras,
             text="Atualizar Máscaras",
             command=self.carregar_mascaras,
-        ).pack(side="left", padx=5)
+        ).pack(side="left", padx=(0, 6))
 
         self.browser_destino = NavegadorArquivos(
             self.frame_depois,
             self.destino_path,
-            titulo="Destino",
+            titulo="",
             multisselecao=True,
         )
         self.browser_destino.pack(fill="both", expand=True)
         self.grid_imagens_depois = self.browser_destino
 
-        botoes_depois = tk.Frame(self.frame_depois)
-        botoes_depois.pack(side="bottom", fill="x", pady=5)
-        tk.Button(
+        botoes_depois = ttk.Frame(self.frame_depois)
+        botoes_depois.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(
             botoes_depois,
             text="Escolher Imagens",
             command=lambda: self.acao_botao("Escolher Imagens", self.browser_destino),
-        ).pack(side="left", padx=5)
-        tk.Button(
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
             botoes_depois,
             text="Limpar Imagens",
             command=lambda: self.acao_botao("Limpar Imagens", self.browser_destino),
-        ).pack(side="left", padx=5)
-        tk.Button(
+        ).pack(side="left", padx=(0, 6))
+        ttk.Button(
             botoes_depois,
             text="Atualizar",
             command=self.carregar_destino,
-        ).pack(side="left", padx=5)
+        ).pack(side="left", padx=(0, 6))
 
         self.carregar_imagens()
         self.carregar_mascaras()
         self.carregar_destino()
+
+        self.tema.aplicar()
+        self._atualizar_botao_tema()
+        self._ativar_zoom_global()
+
+    def _alternar_tema(self):
+        self.tema.alternar()
+        self._atualizar_botao_tema()
+
+    def _atualizar_botao_tema(self):
+        self.botao_tema.configure(
+            text="\u2600  Modo claro" if self.tema.escuro else "\u263e  Modo noturno"
+        )
+
+    def _aba_atual(self):
+        try:
+            return self.tabs.nametowidget(self.tabs.select())
+        except Exception:
+            return None
+
+    def _na_aba_mascara(self):
+        return self._aba_atual() is self.tab_mascara and self._mascara_app is not None
+
+    def _aba_indisponivel(self, aba, nome, erro):
+        """Shows why a tab could not be loaded instead of failing silently."""
+        if aba in self._abas_indisponiveis:
+            return
+        self._abas_indisponiveis.add(aba)
+        ttk.Label(
+            aba,
+            text=f"A aba {nome} não pôde ser carregada.",
+            style="Titulo.TLabel",
+        ).pack(padx=24, pady=(32, 6), anchor="w")
+        ttk.Label(aba, text=str(erro), style="Suave.TLabel", wraplength=700).pack(
+            padx=24, anchor="w"
+        )
+        self.tema.aplicar_em(aba)
 
     def carregar_imagens(self):
         self.browser_imagens.recarregar()
@@ -829,12 +886,12 @@ class App:
         return "break"
 
     def _aumentar_zoom_ui(self, event=None):
-        if self.tabs.index(self.tabs.select()) == 1 and self._mascara_app is not None:
+        if self._na_aba_mascara():
             return "break"
         return self._aplicar_zoom_ui(self._ui_zoom * 1.1)
 
     def diminuir_zoom_ui(self, event=None):
-        if self.tabs.index(self.tabs.select()) == 1 and self._mascara_app is not None:
+        if self._na_aba_mascara():
             return "break"
         return self._aplicar_zoom_ui(self._ui_zoom / 1.1)
 
@@ -862,35 +919,48 @@ class App:
         )
 
     def _carregar_tela_anuncio(self):
-        if self._anuncio_app is None:
-            self._anuncio_app = AnuncioApp(
-                self.root,
-                container=self.tab_anuncio,
-            )
+        if self._anuncio_app is not None or self.tab_anuncio in self._abas_indisponiveis:
+            return
+        try:
+            from view.anuncio import AnuncioApp
+
+            self._anuncio_app = AnuncioApp(self.root, container=self.tab_anuncio)
+            self.root.title("Removedor de Logos")
+            self.tema.aplicar_em(self.tab_anuncio)
+        except Exception as erro:
+            self._aba_indisponivel(self.tab_anuncio, "Anúncio", erro)
 
     def _carregar_tela_mascara(self):
-        if self._mascara_app is None:
-            self._mascara_app = LogoPainterApp(
-                self.root,
-                folder=str(Path(".").resolve()),
-                iopaint_url="http://localhost:8080",
-                container=self.tab_mascara,
-            )
-        self._mascara_app.ativar_atalhos()
+        if self._mascara_app is None and self.tab_mascara not in self._abas_indisponiveis:
+            try:
+                from view.pintarImagem import LogoPainterApp
+
+                self._mascara_app = LogoPainterApp(
+                    self.root,
+                    folder=str(Path(".").resolve()),
+                    iopaint_url="http://localhost:8080",
+                    container=self.tab_mascara,
+                )
+                self.tema.aplicar_em(self.tab_mascara)
+            except Exception as erro:
+                self._aba_indisponivel(self.tab_mascara, "Máscara", erro)
+        if self._mascara_app is not None:
+            self._mascara_app.ativar_atalhos()
 
     def on_tab_changed(self, event):
 
-        indice = self.tabs.index(self.tabs.select())
+        atual = self._aba_atual()
 
-        if indice == 2:
+        if atual is self.tab_anuncio:
             self._desativar_zoom_global()
             self._carregar_tela_anuncio()
-        elif indice == 1:
+        elif atual is self.tab_mascara:
             self._desativar_zoom_global()
             self._carregar_tela_mascara()
         else:
             if self._mascara_app is not None:
                 self._mascara_app.desativar_atalhos()
+            self._desativar_zoom_global()
             self._ativar_zoom_global()
 
     def acao_botao(self, acao, container=None):
@@ -1019,7 +1089,12 @@ class App:
 
                     messagebox.showerror("Erro", str(e))
 
-    def extracao(self, url):
+    def extracao(self, url, pasta=None, ao_terminar=None):
+        """Downloads the listing photos into Imagens/<pasta>.
+
+        `pasta` overrides the folder name typed in the Imagens tab and
+        `ao_terminar` is called (from the worker thread) when it is over.
+        """
 
         def tarefa():
 
@@ -1038,6 +1113,8 @@ class App:
 
                 nome_pasta = getattr(self, "nome_pasta", None)
                 nome_pasta = nome_pasta.get().strip() if nome_pasta else ""
+                if pasta is not None:
+                    nome_pasta = pasta
 
                 if nome_pasta:
                     imagens_path = os.path.join(self.imagens_path, nome_pasta)
@@ -1842,7 +1919,7 @@ class App:
                         except Exception as e:
                             print(f"Erro: {e}")
 
-                elif "imovelweb.com.br" in url:
+                elif "imovelweb.com.br" in url or "wimoveis.com.br" in url:
 
                     def baixar_imagens_imovelweb(url, headless=False):
                         with sync_playwright() as p:
@@ -1872,11 +1949,22 @@ class App:
                                         timeout=120000,
                                     )
 
-                                page.wait_for_selector(
-                                    'img[src*="imovelwebcdn.com/avisos"]', timeout=30000
+                                # the gallery lives in the page data; the <img>
+                                # tags themselves may be hidden or lazy
+                                page.wait_for_function(
+                                    "() => document.documentElement.innerHTML"
+                                    ".includes('imovelwebcdn.com/avisos')",
+                                    timeout=60000,
                                 )
 
-                                page.wait_for_load_state("networkidle")
+                                try:
+                                    page.wait_for_load_state(
+                                        "networkidle", timeout=15000
+                                    )
+                                except Exception:
+                                    # ads/trackers keep the network busy; the
+                                    # gallery data is already in the page
+                                    pass
 
                                 html = page.content()
 
@@ -1884,7 +1972,8 @@ class App:
                                 context.close()
 
                         imagens = re.findall(
-                            r'"resizeUrl1200x1200":"(https:\\/\\/[^"]+)"', html
+                            r'"resizeUrl1200x1200":"(https:(?:\\/\\/|//)[^"]+)"',
+                            html,
                         )
 
                         imagens = [
@@ -1893,7 +1982,7 @@ class App:
 
                         if not imagens:
                             imagens = re.findall(
-                                r'https://[^"\']*imovelwebcdn\.com/avisos/resize/[^"\']+?\.jpe?g',
+                                r'https://[^"\']*imovelwebcdn\.com/avisos/resize/[^"\']+?/1200x1200/[^"\'/]+?\.jpe?g',
                                 html,
                             )
 
@@ -2021,6 +2110,11 @@ class App:
             except Exception as e:
 
                 self.root.after(0, lambda err=str(e): print(f"Erro geral: {err}"))
+
+            finally:
+
+                if ao_terminar is not None:
+                    ao_terminar()
 
         threading.Thread(target=tarefa, daemon=True).start()
 
