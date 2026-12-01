@@ -1,10 +1,11 @@
-IOPaint
 beautifulsoup4
+requests
+pillow
+numpy
+opencv-python
+ollama
 selenium
 webdriver-manager
-pillow
+playwright
 --extra-index-url https://download.pytorch.org/whl/cu128
 torch
-torchvision
-torchaudio
-playwright

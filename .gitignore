@@ -18,3 +18,5 @@ test_zapimoveis_extracao.py
 Logos/
 config_ui.json
 perfil_navegador/
+modelos/
+assets/*.png

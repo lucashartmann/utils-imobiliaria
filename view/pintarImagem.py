@@ -1,45 +1,53 @@
 import argparse
-import io
 import sys
 import threading
 import tkinter as tk
-from tkinter import ttk, messagebox, filedialog, simpledialog
+from tkinter import ttk, messagebox, filedialog
 from pathlib import Path
 from typing import Optional
 
-import requests
+import numpy as np
 from PIL import Image as PILImage, ImageDraw, ImageTk
+
+from view import icones
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".tiff", ".tif"}
 
 
 class SaveResultDialog(tk.Toplevel):
-    def __init__(self, parent, result_image: PILImage.Image, original_path: Path):
+    def __init__(self, parent, result_image: PILImage.Image, original_path: Path, tema=None):
         super().__init__(parent)
         self.result_image = result_image
         self.original_path = original_path
         self.choice = None
 
-        self.title("IOPaint concluído")
+        self.title("Logo removida")
         self.resizable(False, False)
-        self.grab_set()
+        self.transient(parent)
 
-        pad = dict(padx=12, pady=6)
+        corpo = ttk.Frame(self, padding=(22, 20, 22, 18))
+        corpo.pack(fill="both", expand=True)
+        ttk.Label(corpo, text="Logo removida", style="Painel.TLabel").pack(anchor="w")
+        ttk.Label(
+            corpo,
+            text=f"O que fazer com o resultado de {original_path.name}?",
+            style="Suave.TLabel",
+        ).pack(anchor="w", pady=(4, 16))
 
-        tk.Label(self, text="IOPaint concluído!", font=("", 12, "bold"),
-                 fg="#2d8a4e").pack(**pad)
-        tk.Label(self,
-                 text=f"Imagem processada com sucesso.\nArquivo original: {original_path.name}",
-                 justify="left").pack(**pad)
+        ttk.Button(
+            corpo, text="Substituir original", style="Accent.TButton", command=self._overwrite
+        ).pack(fill="x")
+        ttk.Button(corpo, text="Salvar como cópia", command=self._saveas).pack(
+            fill="x", pady=(8, 0)
+        )
+        ttk.Button(corpo, text="Descartar", style="Plano.TButton", command=self._discard).pack(
+            fill="x", pady=(8, 0)
+        )
 
-        ttk.Button(self, text="Substituir original",
-                   command=self._overwrite).pack(fill="x", padx=12, pady=3)
-        ttk.Button(self, text="Salvar como *_inpainted.png",
-                   command=self._saveas).pack(fill="x", padx=12, pady=3)
-        ttk.Button(self, text="Voltar (descartar resultado)",
-                   command=self._discard).pack(fill="x", padx=12, pady=(3, 12))
-
+        if tema is not None:
+            tema.aplicar_em(self)
         self.protocol("WM_DELETE_WINDOW", self._discard)
+        self.grab_set()
         self.wait_window()
 
     def _overwrite(self):
@@ -48,8 +56,7 @@ class SaveResultDialog(tk.Toplevel):
         self.destroy()
 
     def _saveas(self):
-        out = self.original_path.parent / \
-            f"{self.original_path.stem}_inpainted.png"
+        out = self.original_path.parent / f"{self.original_path.stem}_sem_logo.png"
         self.result_image.save(out)
         self.choice = ("saveas", out)
         self.destroy()
@@ -94,7 +101,7 @@ class Pincel:
         pass
 
     def info_pincel(self) -> str:
-        return f"{self.brush_size}px  zoom:{self.zoom:.1f}×"
+        return f"Pincel {self.brush_size}px   Zoom {self.zoom:.1f}×"
 
     def _agendar_redesenho(self):
         if self._redesenho_pendente is None:
@@ -183,14 +190,16 @@ class Pincel:
         self._redesenhar()
         self._status("Máscara limpa")
 
-    def _criar_canvas(self, parent, bg):
-        hbar = tk.Scrollbar(parent, orient="horizontal")
+    def _criar_canvas(self, parent, bg=None):
+        hbar = ttk.Scrollbar(parent, orient="horizontal")
         hbar.pack(side="bottom", fill="x")
-        vbar = tk.Scrollbar(parent, orient="vertical")
+        vbar = ttk.Scrollbar(parent, orient="vertical")
         vbar.pack(side="right", fill="y")
         self.canvas = tk.Canvas(
             parent,
             bg=bg,
+            bd=0,
+            highlightthickness=0,
             cursor="crosshair",
             xscrollcommand=hbar.set,
             yscrollcommand=vbar.set,
@@ -216,83 +225,93 @@ class Pincel:
         return max(1, int(w * self.zoom)), max(1, int(h * self.zoom))
 
 
+def _secao(parent, texto, primeira=False):
+    ttk.Label(parent, text=texto, style="Rotulo.TLabel").pack(
+        fill="x", pady=(0 if primeira else 18, 6)
+    )
+
+
+def _botao(parent, texto, comando, estilo="TButton"):
+    ttk.Button(parent, text=texto, command=comando, style=estilo).pack(fill="x", pady=(0, 6))
+
+
+def _par(parent, esquerda, direita):
+    linha = ttk.Frame(parent)
+    linha.pack(fill="x", pady=(0, 6))
+    linha.columnconfigure((0, 1), weight=1, uniform="par")
+    for coluna, (texto, comando) in enumerate((esquerda, direita)):
+        ttk.Button(linha, text=texto, command=comando).grid(
+            row=0, column=coluna, sticky="ew", padx=(0, 3) if coluna == 0 else (3, 0)
+        )
+
+
 class CriarMascaraDialog(Pincel, tk.Toplevel):
-    def __init__(self, parent, callback, width=800, height=600):
+    def __init__(self, parent, callback, width=800, height=600, tema=None):
         tk.Toplevel.__init__(self, parent)
         self._iniciar_pincel()
-        self.title("Criar Máscara")
+        self.title("Nova máscara")
         self.geometry("1200x800")
         self.resizable(True, True)
         self.callback = callback
         self._definir_mascara(PILImage.new("L", (width, height), 0))
         self._build_ui(width, height)
+        if tema is not None:
+            tema.aplicar_em(self)
         self._redesenhar()
         self.bind("<Control-z>", lambda e: self.undo())
         self.bind("<c>", lambda e: self.clear_mask())
 
     def _build_ui(self, width, height):
-        top = tk.Frame(self, bg="#2b2b2b")
+        top = ttk.Frame(self, padding=(16, 12))
         top.pack(fill="x")
-        tk.Label(top, text="Tamanho:", bg="#2b2b2b",
-                 fg="white").pack(side="left", padx=(8, 2))
+        ttk.Label(top, text="Tamanho", style="Rotulo.TLabel").pack(side="left", padx=(0, 8))
         self._var_w = tk.StringVar(value=str(width))
         self._var_h = tk.StringVar(value=str(height))
-        tk.Entry(top, textvariable=self._var_w,
-                 width=6).pack(side="left", padx=2)
-        tk.Label(top, text="×", bg="#2b2b2b", fg="white").pack(side="left")
-        tk.Entry(top, textvariable=self._var_h,
-                 width=6).pack(side="left", padx=2)
-        ttk.Button(top, text="Aplicar tamanho",
-                   command=self._apply_size).pack(side="left", padx=6)
-        tk.Label(top, text="|", bg="#2b2b2b",
-                 fg="#555").pack(side="left", padx=4)
-        ttk.Button(top, text="Confirmar máscara",
-                   command=self._confirm).pack(side="left", padx=4)
-        ttk.Button(top, text="Cancelar", command=self.destroy).pack(
-            side="left", padx=4)
-        main = tk.Frame(self)
+        ttk.Entry(top, textvariable=self._var_w, width=6).pack(side="left")
+        ttk.Label(top, text="×", style="Suave.TLabel").pack(side="left", padx=6)
+        ttk.Entry(top, textvariable=self._var_h, width=6).pack(side="left")
+        ttk.Button(top, text="Aplicar", style="Plano.TButton", command=self._apply_size).pack(
+            side="left", padx=(8, 0)
+        )
+        ttk.Button(top, text="Confirmar", style="Accent.TButton", command=self._confirm).pack(
+            side="right"
+        )
+        ttk.Button(top, text="Cancelar", command=self.destroy).pack(side="right", padx=(0, 8))
+        ttk.Frame(self, height=1, style="Linha.TFrame").pack(fill="x")
+
+        self._status_var = tk.StringVar(
+            value="Botão esquerdo pinta, direito apaga, roda do mouse dá zoom."
+        )
+        rodape = ttk.Frame(self, padding=(16, 8))
+        rodape.pack(side="bottom", fill="x")
+        ttk.Label(rodape, textvariable=self._status_var, style="Suave.TLabel").pack(side="left")
+
+        main = ttk.Frame(self)
         main.pack(fill="both", expand=True)
-        side = tk.Frame(main, bg="#1e1e1e", width=160)
+        side = ttk.Frame(main, padding=(16, 16), width=200)
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         self._build_side(side)
-        frame_canvas = tk.Frame(main)
+        frame_canvas = ttk.Frame(main)
         frame_canvas.pack(side="left", fill="both", expand=True)
         self._criar_canvas(frame_canvas, "black")
-        self._status_var = tk.StringVar(
-            value="Pinte a máscara • Esq=branco  Dir=apagar  Scroll=zoom")
-        tk.Label(self, textvariable=self._status_var, anchor="w",
-                 bg="#111", fg="#aaa").pack(fill="x")
 
     def _build_side(self, parent):
-        def lbl(text):
-            tk.Label(parent, text=text, bg="#1e1e1e", fg="#cccccc",
-                     anchor="w").pack(fill="x", padx=8, pady=(6, 0))
+        _secao(parent, "Modo", primeira=True)
+        _par(parent, ("Pintar", self._set_paint), ("Apagar", self._set_erase))
 
-        def btn(text, cmd):
-            ttk.Button(parent, text=text, command=cmd).pack(
-                fill="x", padx=8, pady=2)
+        _secao(parent, "Pincel e zoom")
+        self._brush_lbl = tk.StringVar(value=self.info_pincel())
+        ttk.Label(parent, textvariable=self._brush_lbl, style="Suave.TLabel").pack(
+            fill="x", pady=(0, 6)
+        )
+        _par(parent, ("Menor", self.brush_smaller), ("Maior", self.brush_bigger))
+        _par(parent, ("Zoom −", self.zoom_out), ("Zoom +", self.zoom_in))
+        _botao(parent, "Tamanho real", self.zoom_reset)
 
-        lbl("Máscara")
-        lbl("──────────────")
-
-        lbl("Modo")
-        btn("Pintar", self._set_paint)
-        btn("Apagar", self._set_erase)
-
-        lbl("Pincel")
-        self._brush_lbl = tk.StringVar(value=f"{self.brush_size}px")
-        tk.Label(parent, textvariable=self._brush_lbl, bg="#1e1e1e",
-                 fg="#56a0d3").pack(fill="x", padx=8)
-        btn("−  Menor", self.brush_smaller)
-        btn("+  Maior", self.brush_bigger)
-        lbl("Zoom")
-        btn("Zoom In", self.zoom_in)
-        btn("Zoom Out", self.zoom_out)
-        btn("1:1 Reset", self.zoom_reset)
-        lbl("──────────────")
-        btn("↩ Desfazer (Ctrl+Z)", self.undo)
-        btn("🗑  Limpar (C)", self.clear_mask)
+        _secao(parent, "Editar")
+        _botao(parent, "Desfazer   Ctrl+Z", self.undo)
+        _botao(parent, "Limpar   C", self.clear_mask)
 
     def _status(self, msg: str):
         self._status_var.set(msg)
@@ -317,11 +336,11 @@ class CriarMascaraDialog(Pincel, tk.Toplevel):
 
     def _set_paint(self):
         self.erase_mode = False
-        self._status("Modo: Pintar")
+        self._status("Modo: pintar")
 
     def _set_erase(self):
         self.erase_mode = True
-        self._status("Modo: Apagar")
+        self._status("Modo: apagar")
 
     def _confirm(self):
         self.callback(self.mask.copy())
@@ -336,7 +355,7 @@ class MaskCanvas(Pincel, tk.Frame):
         self.on_brush_info = on_brush_info or (lambda msg: None)
         self.orig: Optional[PILImage.Image] = None
         self._camadas = None
-        self._criar_canvas(self, "#1e1e1e")
+        self._criar_canvas(self)
 
     def _status(self, msg: str):
         self.on_status(msg)
@@ -368,7 +387,8 @@ class MaskCanvas(Pincel, tk.Frame):
 
     def _redesenhar(self):
         if self.orig is None:
-            self._exibir(PILImage.new("RGB", (400, 300), (30, 30, 30)))
+            self.canvas.delete("all")
+            self._tk_img = None
             return
         base, destaque = self._obter_camadas()
         mascara = self.mask
@@ -383,30 +403,27 @@ class MaskCanvas(Pincel, tk.Frame):
         return self.orig
 
 
-class ImageTree(tk.Frame):
+class ImageTree(ttk.Frame):
     def __init__(self, parent, folder: Path, on_file_selected=None, **kwargs):
         super().__init__(parent, **kwargs)
         self.on_file_selected = on_file_selected or (lambda p: None)
         self._folder = folder
+        self._icone_pasta = icones.foto(icones.icone("pasta", "#8c8c86", 16))
 
-        bar = tk.Frame(self, bg="#252526")
-        bar.pack(fill="x")
-        tk.Label(bar, text="Arquivos", bg="#252526", fg="#569cd6",
-                 font=("", 9, "bold")).pack(side="left", padx=6, pady=3)
+        row = ttk.Frame(self)
+        row.pack(fill="x", pady=(0, 8))
+        ttk.Label(row, text="Arquivos", style="Painel.TLabel").pack(side="left")
+        ttk.Button(row, text="Trocar pasta", style="Plano.TButton", command=self._change_folder).pack(
+            side="right"
+        )
 
-        row = tk.Frame(self)
-        row.pack(fill="x")
-        self._folder_var = tk.StringVar(value=str(folder))
-        tk.Entry(row, textvariable=self._folder_var).pack(
-            side="left", fill="x", expand=True, padx=2, pady=2)
-        ttk.Button(row, text="Ir", width=4, command=self._change_folder).pack(
-            side="left", padx=2, pady=2)
-
-        vsb = tk.Scrollbar(self, orient="vertical")
+        moldura = ttk.Frame(self, style="Card.TFrame", padding=1)
+        moldura.pack(fill="both", expand=True)
+        vsb = ttk.Scrollbar(moldura, orient="vertical")
         vsb.pack(side="right", fill="y")
         self._tree = ttk.Treeview(
-            self, selectmode="browse", yscrollcommand=vsb.set, show="tree")
-        self._tree.pack(fill="both", expand=True)
+            moldura, selectmode="browse", yscrollcommand=vsb.set, show="tree")
+        self._tree.pack(fill="both", expand=True, padx=(6, 0), pady=4)
         vsb.config(command=self._tree.yview)
 
         self._tree.bind("<<TreeviewOpen>>", self._on_open)
@@ -416,12 +433,10 @@ class ImageTree(tk.Frame):
         self._populate(folder)
 
     def _change_folder(self):
-        p = Path(self._folder_var.get()).expanduser().resolve()
-        if p.is_dir():
-            self._folder = p
-            self._populate(p)
-        else:
-            messagebox.showerror("Erro", f"Pasta não encontrada: {p}")
+        pasta = filedialog.askdirectory(initialdir=str(self._folder), title="Escolher pasta")
+        if pasta:
+            self._folder = Path(pasta).resolve()
+            self._populate(self._folder)
 
     def _populate(self, folder: Path):
         self._tree.delete(*self._tree.get_children())
@@ -431,7 +446,7 @@ class ImageTree(tk.Frame):
         for p in sorted(folder.iterdir(), key=lambda x: (x.is_file(), x.name.lower())):
             if p.is_dir():
                 node = self._tree.insert(
-                    parent, "end", text=f"{p.name}", open=False)
+                    parent, "end", text=f"{p.name}", image=self._icone_pasta, open=False)
                 self._tree.insert(node, "end", text="...")
                 self._tree.item(node, values=[str(p)])
             elif p.suffix.lower() in IMAGE_EXTS:
@@ -460,81 +475,62 @@ class ImageTree(tk.Frame):
             self.on_file_selected(p)
 
 
-class SidePanel(tk.Frame):
+class SidePanel(ttk.Frame):
     def __init__(self, parent, app, **kwargs):
-        super().__init__(parent, bg="#1e1e1e", **kwargs)
+        super().__init__(parent, padding=(20, 18, 16, 18), **kwargs)
         self.app = app
         self._build()
 
-    def _lbl(self, text, **kw):
-        tk.Label(self, text=text, bg="#1e1e1e", fg="#cccccc",
-                 anchor="w").pack(fill="x", padx=8, pady=(6, 0))
-
-    def _btn(self, text, cmd, variant="normal"):
-        colors = {
-            "primary": ("#0e639c", "white"),
-            "warning": ("#8b4513", "white"),
-            "success": ("#1a6b3c", "white"),
-            "normal":  ("#3c3c3c", "#cccccc"),
-        }
-        bg, fg = colors.get(variant, colors["normal"])
-        tk.Button(self, text=text, command=cmd,
-                  bg=bg, fg=fg, relief="flat", anchor="w",
-                  padx=8).pack(fill="x", padx=8, pady=2)
-
     def _build(self):
-        self._lbl("Logo Mask Painter", font=("", 10, "bold"))
-        self._lbl("─" * 22)
+        _secao(self, "Modo", primeira=True)
+        _par(self, ("Pintar", self.app.set_paint), ("Apagar", self.app.set_erase))
 
-        self._lbl("Modo de pintura")
-        self._btn("🖌  Pintar  (clique-esq)", self.app.set_paint, "primary")
-        self._btn("🧹 Apagar  (clique-dir)", self.app.set_erase)
+        _secao(self, "Pincel e zoom")
+        self.brush_lbl = tk.StringVar(value="Pincel 20px   Zoom 1.0×")
+        ttk.Label(self, textvariable=self.brush_lbl, style="Suave.TLabel").pack(
+            fill="x", pady=(0, 6)
+        )
+        _par(self, ("Menor", self.app.brush_smaller), ("Maior", self.app.brush_bigger))
+        _par(self, ("Zoom −", self.app.zoom_out), ("Zoom +", self.app.zoom_in))
+        _botao(self, "Tamanho real", self.app.zoom_reset)
 
-        self._lbl("Tamanho do pincel")
-        self.brush_lbl = tk.StringVar(value="20px")
-        tk.Label(self, textvariable=self.brush_lbl, bg="#1e1e1e",
-                 fg="#56a0d3").pack(fill="x", padx=8)
-        self._btn("Menor", self.app.brush_smaller)
-        self._btn("Maior", self.app.brush_bigger)
+        _secao(self, "Editar")
+        _par(self, ("Desfazer", self.app.undo), ("Limpar", self.app.clear_mask))
 
-        self._lbl("Zoom")
-        self._btn("Zoom In   (scroll ↑)", self.app.zoom_in)
-        self._btn("Zoom Out  (scroll ↓)", self.app.zoom_out)
-        self._btn("1:1 Reset zoom", self.app.zoom_reset)
+        _secao(self, "Máscara")
+        _botao(self, "Nova máscara", self.app.criar_mascara)
+        _botao(self, "Salvar máscara", self.app.preview_mask)
 
-        self._lbl("─" * 22)
-        self._btn("Desfazer  (Ctrl+Z)", self.app.undo)
-        self._btn("Limpar máscara  (C)", self.app.clear_mask, "warning")
-
-        self._lbl("─" * 22)
-        self._btn("Criar máscara do zero", self.app.criar_mascara)
-        self._btn("Salvar preview (P)", self.app.preview_mask)
-        self._btn("Enviar IOPaint (S)", self.app.send_to_iopaint, "success")
-
-        self._lbl("─" * 22)
-        self._lbl("Status:")
-        self.status_lbl = tk.StringVar(value="Abra uma imagem →")
-        tk.Label(self, textvariable=self.status_lbl, bg="#1e1e1e",
-                 fg="#4ec94e", anchor="w", wraplength=140,
-                 justify="left").pack(fill="x", padx=8)
-
-        self._lbl(" ")
-        self._lbl("Instruções:", font=("", 8))
-        self._lbl("• Esq: pintar\n• Dir: apagar\n• Scroll: zoom\n"
-                  "• Ctrl+Z: desfazer\n• C: limpar\n• S: enviar IOPaint",
-                  font=("", 8), fg="#888888")
+        self.status_lbl = tk.StringVar(value="Abra uma imagem na lista ao lado.")
+        rodape = ttk.Frame(self)
+        rodape.pack(side="bottom", fill="x")
+        _botao(rodape, "Remover logo", self.app.remover_logo, "Accent.TButton")
+        ttk.Label(
+            rodape,
+            textvariable=self.status_lbl,
+            style="Suave.TLabel",
+            wraplength=190,
+            justify="left",
+        ).pack(fill="x", pady=(6, 0))
 
 
 class LogoPainterApp:
-    def __init__(self, root: tk.Tk, folder: str, iopaint_url: str, container=None):
+    def __init__(
+        self,
+        root: tk.Tk,
+        folder: str,
+        container=None,
+        obter_removedor=None,
+        tema=None,
+    ):
         self.root = root
         self.container = container or root
-        self.root.title("Logo Mask Painter")
-        self.root.geometry("1280x800")
         self.folder = Path(folder).resolve()
-        self.iopaint_url = iopaint_url.rstrip("/")
+        self.tema = tema
+        self._obter_removedor = obter_removedor or _removedor_padrao
         self._current_path: Optional[Path] = None
         self._last_result: Optional[PILImage.Image] = None
+        self._ocupado = False
 
         self._build_ui()
         self._hotkeys_ativos = False
@@ -546,44 +542,58 @@ class LogoPainterApp:
         self.ativar_atalhos()
 
     def _build_ui(self):
-        self._info_var = tk.StringVar(value="Selecione uma imagem na árvore →")
-        tk.Label(self.container, textvariable=self._info_var, anchor="w",
-                 bg="#252526", fg="#858585").pack(fill="x")
-
-        main = tk.Frame(self.container)
+        main = ttk.Frame(self.container)
         main.pack(fill="both", expand=True)
 
-        self._side = SidePanel(main, self, width=165)
+        self._side = SidePanel(main, self, width=236)
         self._side.pack(side="left", fill="y")
         self._side.pack_propagate(False)
-
-        self._canvas_widget = MaskCanvas(
-            main,
-            on_status=self._set_status,
-            on_brush_info=lambda msg: self._side.brush_lbl.set(msg),
-        )
-        self._canvas_widget.pack(side="left", fill="both", expand=True)
 
         self._tree = ImageTree(
             main,
             self.folder,
             on_file_selected=self._open_image,
-            width=240,
+            width=260,
+            padding=(16, 18, 20, 18),
         )
-        self._tree.pack(side="left", fill="y")
+        self._tree.pack(side="right", fill="y")
         self._tree.pack_propagate(False)
+
+        centro = ttk.Frame(main, padding=(0, 18, 0, 18))
+        centro.pack(side="left", fill="both", expand=True)
+        self._info_var = tk.StringVar(
+            value="Clique duas vezes numa imagem para começar. "
+            "Botão esquerdo pinta, direito apaga."
+        )
+        ttk.Label(centro, textvariable=self._info_var, style="Suave.TLabel").pack(
+            fill="x", pady=(0, 8)
+        )
+        moldura = ttk.Frame(centro, style="Card.TFrame", padding=1)
+        moldura.pack(fill="both", expand=True)
+        self._canvas_widget = MaskCanvas(
+            moldura,
+            on_status=self._set_status,
+            on_brush_info=lambda msg: self._side.brush_lbl.set(msg),
+        )
+        self._canvas_widget.pack(fill="both", expand=True)
 
     def ativar_atalhos(self):
         if self._hotkeys_ativos:
             return
         self.root.bind_all("<Control-z>", lambda e: self.undo(), add="+")
-        self.root.bind_all("<c>", lambda e: self.clear_mask(), add="+")
-        self.root.bind_all("<p>", lambda e: self.preview_mask(), add="+")
-        self.root.bind_all("<s>", lambda e: self.send_to_iopaint(), add="+")
+        self.root.bind_all("<c>", lambda e: self._atalho(self.clear_mask), add="+")
+        self.root.bind_all("<p>", lambda e: self._atalho(self.preview_mask), add="+")
+        self.root.bind_all("<s>", lambda e: self._atalho(self.remover_logo), add="+")
         self.root.bind_all("<Control-equal>", lambda e: self.zoom_in(), add="+")
         self.root.bind_all("<Control-minus>", lambda e: self.zoom_out(), add="+")
         self.root.bind_all("<Control-0>", lambda e: self.zoom_reset(), add="+")
         self._hotkeys_ativos = True
+
+    def _atalho(self, funcao):
+        foco = self.root.focus_get()
+        if foco is not None and foco.winfo_class() in ("TEntry", "Entry", "Text"):
+            return
+        funcao()
 
     def desativar_atalhos(self):
         if not self._hotkeys_ativos:
@@ -603,16 +613,16 @@ class LogoPainterApp:
             return
         self._current_path = path
         self._canvas_widget.load_image(path)
-        self._set_info(f" {path.name}  |  Esq=pintar  Dir=apagar  Scroll=zoom")
-        self._set_status(f"Aberto: {path.name}")
+        self._set_info(path.name)
+        self._set_status("Pinte sobre a logo e clique em Remover logo.")
 
     def set_paint(self):
         self._canvas_widget.erase_mode = False
-        self._set_status("Modo: Pintar")
+        self._set_status("Modo: pintar")
 
     def set_erase(self):
         self._canvas_widget.erase_mode = True
-        self._set_status("Modo: Apagar")
+        self._set_status("Modo: apagar")
 
     def brush_smaller(self):
         self._canvas_widget.brush_smaller()
@@ -652,11 +662,9 @@ class LogoPainterApp:
             if path:
                 mask.save(path)
                 self._set_status(f"Máscara salva: {Path(path).name}")
-                messagebox.showinfo(
-                    "Salvo", f"Máscara salva em:\n{path}", parent=self.root)
 
         CriarMascaraDialog(
-            self.root, callback=on_mask_ready, width=w, height=h)
+            self.root, callback=on_mask_ready, width=w, height=h, tema=self.tema)
 
     def preview_mask(self):
         if self._canvas_widget.mask is None or self._current_path is None:
@@ -665,13 +673,13 @@ class LogoPainterApp:
             return
         mask = self._canvas_widget.get_mask()
         out = self._current_path.parent / \
-            f"{self._current_path.stem}_mask_preview.png"
+            f"{self._current_path.stem}_mascara.png"
         mask.save(out)
-        self._set_status(f"Preview salvo: {out.name}")
-        messagebox.showinfo(
-            "Preview", f"Máscara salva em:\n{out}", parent=self.root)
+        self._set_status(f"Máscara salva: {out.name}")
 
-    def send_to_iopaint(self):
+    def remover_logo(self):
+        if self._ocupado:
+            return
         if self._canvas_widget.orig is None or self._current_path is None:
             messagebox.showwarning(
                 "Aviso", "Abra uma imagem primeiro.", parent=self.root)
@@ -680,77 +688,65 @@ class LogoPainterApp:
         mask = self._canvas_widget.get_mask()
         if orig is None or mask is None:
             return
+        if not mask.getbbox():
+            self._set_status("Pinte a área da logo antes de remover.")
+            return
 
-        self._set_status("Enviando…")
-        self.root.update_idletasks()
+        self._ocupado = True
+        self._set_status("Removendo a logo…")
 
         def _worker():
-            img_buf = io.BytesIO()
-            orig.convert("RGB").save(img_buf, format="PNG")
-            img_buf.seek(0)
-
-            mask_buf = io.BytesIO()
-            mask.save(mask_buf, format="PNG")
-            mask_buf.seek(0)
-
-            url = f"{self.iopaint_url}/api/v1/inpaint"
             try:
-                resp = requests.post(
-                    url,
-                    files={
-                        "image": ("image.png", img_buf, "image/png"),
-                        "mask": ("mask.png", mask_buf, "image/png"),
-                    },
-                    timeout=120,
-                )
-                if resp.status_code == 200:
-                    result_img = PILImage.open(
-                        io.BytesIO(resp.content)).convert("RGB")
-                    self._last_result = result_img
-                    self.root.after(
-                        0, lambda: self._on_iopaint_success(result_img))
-                else:
-                    msg = f"Erro HTTP {resp.status_code}\n{resp.text[:200]}"
-                    self.root.after(0, lambda: self._on_iopaint_error(msg))
-            except requests.exceptions.ConnectionError:
-                msg = f"Não conectou em {self.iopaint_url}\nVerifique se o IOPaint está rodando."
-                self.root.after(0, lambda: self._on_iopaint_error(msg))
+                removedor = self._obter_removedor()
+                bgr = np.ascontiguousarray(np.asarray(orig.convert("RGB"))[:, :, ::-1])
+                resultado = removedor.remover(bgr, np.asarray(mask))
+                result_img = PILImage.fromarray(
+                    np.ascontiguousarray(resultado[:, :, ::-1]))
+                self._last_result = result_img
+                self.root.after(0, lambda: self._ao_remover(result_img))
             except Exception as e:
-                self.root.after(0, lambda: self._on_iopaint_error(str(e)))
+                self.root.after(0, lambda erro=str(e): self._erro_ao_remover(erro))
 
         threading.Thread(target=_worker, daemon=True).start()
 
-    def _on_iopaint_success(self, result_img: PILImage.Image):
-        self._set_status("Concluído!")
-        dlg = SaveResultDialog(self.root, result_img, self._current_path)
+    def _ao_remover(self, result_img: PILImage.Image):
+        self._ocupado = False
+        self._set_status("Pronto.")
+        dlg = SaveResultDialog(self.root, result_img, self._current_path, self.tema)
         if dlg.choice:
             action, path = dlg.choice
             if action == "discard":
-                self._set_status("Descartado — edite mais e tente novamente")
+                self._set_status("Resultado descartado.")
             elif path:
                 self._set_status(f"Salvo: {path.name}")
                 if action == "overwrite" and self._current_path:
                     self._open_image(self._current_path)
 
-    def _on_iopaint_error(self, msg: str):
-        self._set_status("Erro")
-        messagebox.showerror("IOPaint", msg, parent=self.root)
+    def _erro_ao_remover(self, msg: str):
+        self._ocupado = False
+        self._set_status("Não foi possível remover a logo.")
+        messagebox.showerror("Erro", msg, parent=self.root)
+
+
+_REMOVEDOR = None
+
+
+def _removedor_padrao():
+    global _REMOVEDOR
+    if _REMOVEDOR is None:
+        from utils.removedor_logo import RemovedorLogo
+
+        _REMOVEDOR = RemovedorLogo()
+    return _REMOVEDOR
 
 
 def main():
-    parser = argparse.ArgumentParser(
-        description="Logo Mask Painter — pinte a logo e envie ao IOPaint"
-    )
+    parser = argparse.ArgumentParser(description="Pinte a logo e remova")
     parser.add_argument(
         "folder",
         nargs="?",
         default=".",
         help="Pasta com as imagens (padrão: pasta atual)",
-    )
-    parser.add_argument(
-        "--iopaint-url",
-        default="http://localhost:8080",
-        help="URL base do IOPaint (padrão: http://localhost:8080)",
     )
     args = parser.parse_args()
 
@@ -760,8 +756,8 @@ def main():
         sys.exit(1)
 
     root = tk.Tk()
-    app = LogoPainterApp(root, folder=str(
-        folder), iopaint_url=args.iopaint_url)
+    root.geometry("1280x800")
+    LogoPainterApp(root, folder=str(folder))
     root.mainloop()
 
 

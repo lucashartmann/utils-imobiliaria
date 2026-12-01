@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
-from PIL import Image, ImageDraw, ImageTk
+from PIL import Image, ImageTk
 
 from utils.azenha import extrair_imagens_azenha
 from utils.chavesnamao import extrair_imagens_chavesnamao
@@ -23,12 +23,14 @@ from utils.navegador import USER_AGENT, obter_html_renderizado
 from utils.selecionar_arquivos import selecionar_arquivos
 from utils.zapimoveis import extrair_imagens_zapimoveis
 from view.automatico import AbaAutomatico
+from view import icones
 from view.tema import Tema, caminho_config
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif")
 EXT_POR_TIPO = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
 ACCEPT_IMAGEM = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
 DOWNLOADS_SIMULTANEOS = 8
+NOME_APP = "Imob"
 
 _RE_EXT_IMAGEM = re.compile(r"\.(?:jpg|jpeg|png|webp)(?:\?|$)", re.IGNORECASE)
 
@@ -421,24 +423,15 @@ def obter_imagens_imovelweb(url: str, user_agent: str, headless: bool = False):
     return _sem_repetir(imagens)
 
 
+COR_ICONE = "#8c8c86"
+
+
 def _criar_icone_pasta(size: int = 16):
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle((1, 6, size - 2, size - 2), fill="#f0c04a", outline="#b8871b")
-    draw.rectangle((2, 3, size // 2 + 3, 7), fill="#f5d77a", outline="#b8871b")
-    return ImageTk.PhotoImage(img)
+    return icones.foto(icones.icone("pasta", COR_ICONE, size))
 
 
 def _criar_icone_arquivo(size: int = 16):
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle((2, 1, size - 3, size - 2), fill="#ffffff", outline="#8a8a8a")
-    draw.polygon(
-        [(size - 6, 1), (size - 3, 1), (size - 3, 4)], fill="#dadada", outline="#8a8a8a"
-    )
-    draw.line((4, 6, size - 5, 6), fill="#9a9a9a")
-    draw.line((4, 9, size - 5, 9), fill="#9a9a9a")
-    return ImageTk.PhotoImage(img)
+    return icones.foto(icones.icone("arquivo", COR_ICONE, size))
 
 
 class NavegadorArquivos(tk.Frame):
@@ -457,54 +450,38 @@ class NavegadorArquivos(tk.Frame):
         self.multisselecao = multisselecao
         self._icone_pasta = _criar_icone_pasta()
         self._icone_arquivo = None
-        self._thumb_tamanho = 72
+        self._thumb_tamanho = 56
         self._thumb_cache = {}
         self._file_nodes = {}
-        self._node_raiz = None
         self._drag_item = None
         self._drag_overlay = None
+        self.ao_recarregar = None
+        self._zoom = 1.0
+        self._estilo_arvore = f"Navegador{id(self)}.Treeview"
         self._style = ttk.Style(self)
-        self._style.configure("Browser.Treeview", rowheight=self._thumb_tamanho + 16)
+        self._aplicar_altura_linha()
 
         self._build_ui()
         self.recarregar()
 
     def _build_ui(self):
-        if self.titulo:
-            ttk.Label(self, text=self.titulo, anchor="w", style="Suave.TLabel").pack(
-                fill="x", padx=4, pady=(2, 4)
-            )
+        moldura = ttk.Frame(self, style="Card.TFrame", padding=1)
+        moldura.pack(fill="both", expand=True)
 
-        barra = ttk.Frame(self)
-        barra.pack(fill="x", padx=2, pady=(0, 6))
-        self._caminho_var = tk.StringVar(value=str(self.raiz))
-        ttk.Entry(barra, textvariable=self._caminho_var).pack(
-            side="left", fill="x", expand=True, padx=(0, 4)
-        )
-        ttk.Button(
-            barra, text="Ir", width=3, style="Mini.TButton", command=self._ir_para_raiz
-        ).pack(side="left")
-        for rotulo, tamanho, espaco in (("P", 32, (8, 2)), ("M", 72, 2), ("G", 112, 2)):
-            ttk.Button(
-                barra,
-                text=rotulo,
-                width=2,
-                style="Mini.TButton",
-                command=lambda t=tamanho: self._set_thumb_size(t),
-            ).pack(side="left", padx=espaco)
-
-        self._scroll = ttk.Scrollbar(self, orient="vertical")
+        self._scroll = ttk.Scrollbar(moldura, orient="vertical")
         self._scroll.pack(side="right", fill="y")
 
         self.tree = ttk.Treeview(
-            self,
+            moldura,
             show="tree",
             selectmode="extended" if self.multisselecao else "browse",
             yscrollcommand=self._scroll.set,
-            style="Browser.Treeview",
+            style=self._estilo_arvore,
         )
-        self.tree.pack(fill="both", expand=True)
+        self.tree.column("#0", minwidth=120)
+        self.tree.pack(fill="both", expand=True, padx=(6, 0), pady=4)
         self._scroll.config(command=self.tree.yview)
+        self.tree.tag_configure("vazio", foreground=COR_ICONE)
 
         self.tree.bind("<<TreeviewOpen>>", self._expandir_no)
         self.tree.bind("<Double-1>", lambda e: self._abrir_item(self.tree.focus()))
@@ -512,31 +489,34 @@ class NavegadorArquivos(tk.Frame):
         self.tree.bind("<ButtonPress-1>", self._iniciar_drag)
         self.tree.bind("<B1-Motion>", self._arrastar_item)
         self.tree.bind("<ButtonRelease-1>", self._soltar_item)
+        self.tree.bind("<Control-MouseWheel>", self._zoom_miniaturas)
 
-    def _ir_para_raiz(self):
-        caminho = Path(self._caminho_var.get()).expanduser().resolve()
-        if caminho.is_dir():
-            self.raiz = caminho
-            self.recarregar()
-        else:
-            messagebox.showerror("Erro", f"Pasta não encontrada: {caminho}")
+    def _zoom_miniaturas(self, event):
+        passo = 16 if event.delta > 0 else -16
+        self._set_thumb_size(self._thumb_tamanho + passo)
+        return "break"
+
+    def _aplicar_altura_linha(self):
+        altura = max(18, int(round((self._thumb_tamanho + 12) * self._zoom)))
+        self._style.configure(self._estilo_arvore, rowheight=altura)
 
     def recarregar(self):
         self.tree.delete(*self.tree.get_children())
         self._file_nodes.clear()
-        self._node_raiz = None
-        if not self.raiz.exists():
-            return
+        if self.raiz.exists():
+            self._tree_adicionar_filhos("", self.raiz)
+        if not self.tree.get_children():
+            self.tree.insert(
+                "", "end", text="Nada aqui ainda", values=(str(self.raiz), "vazio"), tags=("vazio",)
+            )
+        if self.ao_recarregar is not None:
+            self.ao_recarregar(self.contar_imagens())
 
-        self._node_raiz = self.tree.insert(
-            "",
-            "end",
-            text=self.raiz.name or str(self.raiz),
-            image=self._icone_pasta,
-            open=True,
-            values=(str(self.raiz), "dir"),
-        )
-        self._tree_adicionar_filhos(self._node_raiz, self.raiz)
+    def contar_imagens(self) -> int:
+        total = 0
+        for _, _, nomes in os.walk(self.raiz):
+            total += sum(1 for n in nomes if n.lower().endswith(self.extensoes))
+        return total
 
     def _tree_adicionar_filhos(self, parent, pasta: Path):
         try:
@@ -554,7 +534,7 @@ class NavegadorArquivos(tk.Frame):
                     no = self.tree.insert(
                         parent,
                         "end",
-                        text=filho.name,
+                        text="  " + filho.name,
                         image=self._icone_pasta,
                         open=False,
                         values=(caminho, "dir"),
@@ -564,7 +544,7 @@ class NavegadorArquivos(tk.Frame):
                     no = self.tree.insert(
                         parent,
                         "end",
-                        text=filho.name,
+                        text="  " + filho.name,
                         image=self._carregar_miniatura(caminho, filho.stat().st_mtime_ns),
                         values=(caminho, "file"),
                     )
@@ -573,15 +553,18 @@ class NavegadorArquivos(tk.Frame):
                 continue
 
     def _set_thumb_size(self, tamanho: int):
-        self._thumb_tamanho = max(24, min(192, int(tamanho)))
+        tamanho = max(24, min(160, int(tamanho)))
+        if tamanho == self._thumb_tamanho:
+            return
+        self._thumb_tamanho = tamanho
         self._thumb_cache.clear()
         self._icone_arquivo = None
-        self._style.configure("Browser.Treeview", rowheight=self._thumb_tamanho + 16)
+        self._aplicar_altura_linha()
         self.recarregar()
 
     def aplicar_zoom_interface(self, fator: float):
-        rowheight = max(18, int(round((self._thumb_tamanho + 16) * fator)))
-        self._style.configure("Browser.Treeview", rowheight=rowheight)
+        self._zoom = fator
+        self._aplicar_altura_linha()
 
     def _carregar_miniatura(self, caminho: str, mtime: int):
         chave = (caminho, mtime)
@@ -615,18 +598,24 @@ class NavegadorArquivos(tk.Frame):
 
     def _abrir_menu_contexto(self, event):
         item = self.tree.identify_row(event.y)
-        if not item:
-            return
-
-        self.tree.selection_set(item)
-        self.tree.focus(item)
-
+        if item and self._item_caminho_tipo(item)[1] == "vazio":
+            item = ""
         menu = tk.Menu(self, tearoff=0)
-        menu.add_command(label="Abrir", command=lambda: self._abrir_item(item))
-        menu.add_command(label="Copiar", command=lambda: self._copiar_item(item))
-        menu.add_command(label="Remover", command=lambda: self._remover_item(item))
+        if item:
+            self.tree.selection_set(item)
+            self.tree.focus(item)
+            menu.add_command(label="Abrir", command=lambda: self._abrir_item(item))
+            menu.add_command(label="Copiar caminho", command=lambda: self._copiar_item(item))
+            menu.add_command(label="Remover", command=lambda: self._remover_item(item))
+            menu.add_separator()
+            menu.add_command(label="Mostrar no Explorer", command=lambda: self._abrir_no_explorer(item))
+        else:
+            menu.add_command(label="Abrir pasta no Explorer", command=lambda: os.startfile(str(self.raiz)))
         menu.add_separator()
-        menu.add_command(label="Abrir no Explorer", command=lambda: self._abrir_no_explorer(item))
+        tamanhos = tk.Menu(menu, tearoff=0)
+        for rotulo, tamanho in (("Pequenas", 32), ("Médias", 56), ("Grandes", 96), ("Enormes", 144)):
+            tamanhos.add_command(label=rotulo, command=lambda t=tamanho: self._set_thumb_size(t))
+        menu.add_cascade(label="Miniaturas", menu=tamanhos)
         menu.tk_popup(event.x_root, event.y_root)
 
     def _item_caminho_tipo(self, item):
@@ -679,7 +668,8 @@ class NavegadorArquivos(tk.Frame):
         os.startfile(str(caminho if caminho.is_dir() else caminho.parent))
 
     def _iniciar_drag(self, event):
-        self._drag_item = self.tree.identify_row(event.y) or None
+        item = self.tree.identify_row(event.y)
+        self._drag_item = item if item and self._item_caminho_tipo(item)[1] in ("dir", "file") else None
 
     def _arrastar_item(self, event):
         if not self._drag_item:
@@ -687,10 +677,12 @@ class NavegadorArquivos(tk.Frame):
         if self._drag_overlay is None:
             self._drag_overlay = tk.Label(
                 self,
-                text=self.tree.item(self._drag_item, "text"),
-                bd=1,
-                relief="solid",
-                bg="#fef7cc",
+                text=self.tree.item(self._drag_item, "text").strip(),
+                bd=0,
+                padx=8,
+                pady=4,
+                bg="#1f1f1d",
+                fg="#fafaf8",
             )
         self._drag_overlay.place(
             x=event.x_root - self.winfo_rootx() + 12,
@@ -709,12 +701,17 @@ class NavegadorArquivos(tk.Frame):
             self._drag_overlay.destroy()
             self._drag_overlay = None
 
-        if not alvo or alvo == origem:
+        if alvo == origem:
             return
 
-        destino_caminho, destino_tipo = self._item_caminho_tipo(alvo)
-        origem_caminho, _ = self._item_caminho_tipo(origem)
+        if alvo:
+            destino_caminho, destino_tipo = self._item_caminho_tipo(alvo)
+        else:
+            destino_caminho, destino_tipo = self.raiz, "dir"
+        origem_caminho, origem_tipo = self._item_caminho_tipo(origem)
         if destino_caminho is None or origem_caminho is None or destino_tipo != "dir":
+            return
+        if origem_tipo not in ("dir", "file") or origem_caminho.parent == destino_caminho:
             return
         if destino_caminho in origem_caminho.parents or destino_caminho == origem_caminho:
             return
@@ -746,25 +743,24 @@ class NavegadorArquivos(tk.Frame):
             self.tree.focus(encontrado)
 
     def _localizar(self, alvo: Path):
-        no = self._node_raiz
-        while no:
-            caminho, tipo = self._item_caminho_tipo(no)
-            caminho = caminho.resolve()
-            if caminho == alvo:
-                return no
-            if tipo != "dir" or caminho not in alvo.parents:
-                return None
-            self._expandir_no(no=no)
+        no = ""
+        while True:
+            if no:
+                self._expandir_no(no=no)
             proximo = None
             for filho in self.tree.get_children(no):
                 caminho_filho, _ = self._item_caminho_tipo(filho)
-                if caminho_filho is not None:
-                    caminho_filho = caminho_filho.resolve()
-                    if caminho_filho == alvo or caminho_filho in alvo.parents:
-                        proximo = filho
-                        break
+                if caminho_filho is None:
+                    continue
+                caminho_filho = caminho_filho.resolve()
+                if caminho_filho == alvo:
+                    return filho
+                if caminho_filho in alvo.parents:
+                    proximo = filho
+                    break
+            if proximo is None:
+                return None
             no = proximo
-        return None
 
 
 class App:
@@ -772,7 +768,7 @@ class App:
     def __init__(self, root):
 
         self.root = root
-        self.root.title("Removedor de Logos")
+        self.root.title(NOME_APP)
 
         self.home = os.getcwd()
         self.caminho_mascara_selecionada = ""
@@ -806,99 +802,150 @@ class App:
         )
 
         self.tema = Tema(self.root, caminho_config(self.home))
+        self._icones_tema = {}
 
-        topo = ttk.Frame(root, padding=(16, 12, 16, 6))
+        topo = ttk.Frame(root, padding=(20, 0, 14, 0))
         topo.pack(fill="x")
-        ttk.Label(topo, text="Removedor de Logos", style="Titulo.TLabel").pack(side="left")
-        self.botao_tema = ttk.Button(topo, style="Tema.TButton", command=self._alternar_tema)
-        self.botao_tema.pack(side="right")
+        self._logos = {}
+        self.marca = ttk.Label(topo)
+        self.marca.pack(side="left", pady=12)
+        ttk.Label(topo, text=NOME_APP, style="Marca.TLabel").pack(side="left", padx=(8, 32))
 
-        self.tabs = ttk.Notebook(root)
-        self.tabs.pack(fill="both", expand=True)
+        self.tabs = ttk.Notebook(root, style="Plano.TNotebook")
 
-        self.tab_imagens = ttk.Frame(self.tabs)
         self.tab_automatico = AbaAutomatico(self.tabs, self, self.tema)
+        self.tab_imagens = ttk.Frame(self.tabs)
         self.tab_mascara = tk.Frame(self.tabs)
         self.tab_anuncio = tk.Frame(self.tabs)
 
-        self.tabs.add(self.tab_imagens, text="Imagens")
-        self.tabs.add(self.tab_automatico, text="Automático")
-        self.tabs.add(self.tab_mascara, text="Máscara")
-        self.tabs.add(self.tab_anuncio, text="Anúncio")
+        self._nav = []
+        for aba, texto in (
+            (self.tab_automatico, "Automático"),
+            (self.tab_imagens, "Imagens"),
+            (self.tab_mascara, "Máscara"),
+            (self.tab_anuncio, "Anúncio"),
+        ):
+            self.tabs.add(aba, text=texto)
+            item = ttk.Frame(topo)
+            item.pack(side="left", padx=(0, 22), fill="y")
+            botao = ttk.Button(
+                item, text=texto, style="Nav.TButton", command=lambda a=aba: self.tabs.select(a)
+            )
+            botao.pack(side="top", fill="y", expand=True)
+            linha = ttk.Frame(item, height=2, style="NavLinha.TFrame")
+            linha.pack(side="bottom", fill="x")
+            self._nav.append((aba, botao, linha))
 
+        self.botao_tema = ttk.Button(topo, style="Tema.TButton", command=self._alternar_tema)
+        self.botao_tema.pack(side="right")
+
+        ttk.Frame(root, height=1, style="Linha.TFrame").pack(fill="x")
+        self.tabs.pack(fill="both", expand=True)
         self.tabs.bind("<<NotebookTabChanged>>", self.on_tab_changed)
 
         self._anuncio_app = None
         self._mascara_app = None
         self._abas_indisponiveis = set()
 
-        header = ttk.Frame(self.tab_imagens, style="Card.TFrame", padding=(16, 12))
-        header.pack(fill="x", padx=12, pady=(12, 8))
+        cabecalho = ttk.Frame(self.tab_imagens, padding=(20, 18, 20, 0))
+        cabecalho.pack(fill="x")
+        ttk.Label(cabecalho, text="Imagens", style="Titulo.TLabel").pack(anchor="w")
+        ttk.Label(
+            cabecalho,
+            text="Baixe as fotos de um anúncio e aplique uma máscara para remover a logo.",
+            style="Suave.TLabel",
+        ).pack(anchor="w", pady=(2, 0))
+
+        header = ttk.Frame(self.tab_imagens, style="Card.TFrame", padding=(18, 14, 18, 16))
+        header.pack(fill="x", padx=20, pady=(14, 0))
+        header.columnconfigure(0, weight=3)
         header.columnconfigure(1, weight=1)
 
-        ttk.Label(header, text="Link do site", style="Card.TLabel").grid(
-            row=0, column=0, sticky="w", padx=(0, 10)
+        ttk.Label(header, text="Link do anúncio", style="CardRotulo.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 4)
+        )
+        ttk.Label(header, text="Nome da pasta", style="CardRotulo.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(10, 0), pady=(0, 4)
         )
         self.input_link = ttk.Entry(header)
-        self.input_link.grid(row=0, column=1, sticky="ew")
+        self.input_link.grid(row=1, column=0, sticky="ew")
+        self.input_link.bind("<Return>", lambda e: self.acao_botao("Extrair"))
+        self.nome_pasta = ttk.Entry(header)
+        self.nome_pasta.grid(row=1, column=1, sticky="ew", padx=(10, 0))
 
-        botoes_header = ttk.Frame(header, style="Card.TFrame")
-        botoes_header.grid(row=0, column=2, sticky="e", padx=(10, 0))
-        for i, (texto, estilo) in enumerate(
-            (("Extrair", "Accent.TButton"), ("Remover Logo", "TButton"), ("Abrir Diretório", "TButton"))
+        botoes_header = ttk.Frame(header, style="Plano.TFrame")
+        botoes_header.grid(row=1, column=2, sticky="e", padx=(10, 0))
+        for i, (texto, acao, estilo) in enumerate(
+            (
+                ("Baixar fotos", "Extrair", "Accent.TButton"),
+                ("Aplicar máscara", "Remover Logo", "TButton"),
+                ("Abrir pasta", "Abrir Diretório", "TButton"),
+            )
         ):
             ttk.Button(
                 botoes_header,
                 text=texto,
                 style=estilo,
-                command=lambda t=texto: self.acao_botao(t),
+                command=lambda a=acao: self.acao_botao(a),
             ).pack(side="left", padx=(8 if i else 0, 0))
 
-        ttk.Label(header, text="Nome da pasta", style="Card.TLabel").grid(
-            row=1, column=0, sticky="w", padx=(0, 10), pady=(8, 0)
-        )
-        self.nome_pasta = ttk.Entry(header)
-        self.nome_pasta.grid(row=1, column=1, sticky="ew", pady=(8, 0))
-
-        self.progress = ttk.Progressbar(self.tab_imagens, maximum=100)
-        self.progress.pack(fill="x", padx=12, pady=(0, 8))
+        trilho = ttk.Frame(self.tab_imagens, height=3)
+        trilho.pack(fill="x", padx=20, pady=(14, 10))
+        trilho.pack_propagate(False)
+        self.progress = ttk.Progressbar(trilho, maximum=100)
+        self.progress.pack(fill="both", expand=True)
 
         conteudo = ttk.PanedWindow(self.tab_imagens, orient="horizontal")
-        conteudo.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        conteudo.pack(fill="both", expand=True, padx=20, pady=(4, 20))
 
         self.browser_imagens = self._criar_painel(
             conteudo, "Imagens", 540, 3, self.imagens_path, True,
-            (("Escolher Imagens", None), ("Limpar Imagens", None), ("Atualizar", self.carregar_imagens)),
+            (("Adicionar", "Escolher Imagens"), ("Limpar", "Limpar Imagens"), ("Atualizar", self.carregar_imagens)),
         )
         self.browser_mascaras = self._criar_painel(
             conteudo, "Máscaras", 300, 1, self.mascaras_path, False,
-            (("Escolher Imagens", None), ("Atualizar Máscaras", self.carregar_mascaras)),
+            (("Adicionar", "Escolher Imagens"), ("Atualizar", self.carregar_mascaras)),
         )
         self.browser_destino = self._criar_painel(
             conteudo, "Destino", 300, 1, self.destino_path, True,
-            (("Escolher Imagens", None), ("Limpar Imagens", None), ("Atualizar", self.carregar_destino)),
+            (("Adicionar", "Escolher Imagens"), ("Limpar", "Limpar Imagens"), ("Atualizar", self.carregar_destino)),
         )
         self.browser_mascaras.tree.bind("<<TreeviewSelect>>", self._atualizar_mascara_selecionada)
 
+        self.tema.ao_mudar(self._atualizar_botao_tema)
         self.tema.aplicar()
-        self._atualizar_botao_tema()
+        self._atualizar_nav()
         self._ativar_zoom_global()
 
     def _criar_painel(self, conteudo, titulo, largura, peso, raiz, multisselecao, botoes):
-        frame = ttk.LabelFrame(conteudo, text=titulo, width=largura, padding=8)
+        frame = ttk.Frame(conteudo, width=largura)
         conteudo.add(frame, weight=peso)
-        browser = NavegadorArquivos(frame, raiz, titulo="", multisselecao=multisselecao)
-        browser.pack(fill="both", expand=True)
 
         barra = ttk.Frame(frame)
-        barra.pack(side="bottom", fill="x", pady=(8, 0))
-        for texto, comando in botoes:
-            ttk.Button(
-                barra,
-                text=texto,
-                command=comando or (lambda t=texto: self.acao_botao(t, browser)),
-            ).pack(side="left", padx=(0, 6))
+        barra.pack(side="top", fill="x", pady=(0, 6))
+        ttk.Label(barra, text=titulo, style="Painel.TLabel").pack(side="left")
+        contador = ttk.Label(barra, style="Rotulo.TLabel")
+        contador.pack(side="left", padx=(8, 0), pady=(2, 0))
+
+        browser = NavegadorArquivos(frame, raiz, titulo="", multisselecao=multisselecao)
+        browser.pack(fill="both", expand=True)
+        browser.ao_recarregar = lambda n: contador.configure(text=str(n) if n else "")
+        browser.ao_recarregar(browser.contar_imagens())
+
+        for texto, comando in reversed(botoes):
+            if isinstance(comando, str):
+                comando = lambda a=comando: self.acao_botao(a, browser)
+            ttk.Button(barra, text=texto, style="Plano.TButton", command=comando).pack(
+                side="right", padx=(2, 0)
+            )
         return browser
+
+    def _atualizar_nav(self):
+        atual = self._aba_atual()
+        for aba, botao, linha in self._nav:
+            ativo = aba is atual
+            botao.configure(style="NavAtivo.TButton" if ativo else "Nav.TButton")
+            linha.configure(style="NavLinhaAtiva.TFrame" if ativo else "NavLinha.TFrame")
 
     def obter_removedor(self):
         with self._removedor_trava:
@@ -910,12 +957,18 @@ class App:
 
     def _alternar_tema(self):
         self.tema.alternar()
-        self._atualizar_botao_tema()
 
     def _atualizar_botao_tema(self):
-        self.botao_tema.configure(
-            text="\u2600  Modo claro" if self.tema.escuro else "\u263e  Modo noturno"
-        )
+        if self.tema.modo not in self._logos:
+            self._logos[self.tema.modo] = icones.foto(icones.logo(22, self.tema.escuro))
+        self.marca.configure(image=self._logos[self.tema.modo])
+        nome = "sol" if self.tema.escuro else "lua"
+        chave = (nome, self.tema.modo)
+        if chave not in self._icones_tema:
+            self._icones_tema[chave] = icones.foto(
+                icones.icone(nome, self.tema.cores["texto_suave"], 18)
+            )
+        self.botao_tema.configure(image=self._icones_tema[chave])
 
     def _aba_atual(self):
         try:
@@ -974,10 +1027,6 @@ class App:
         try:
             estilo = ttk.Style(self.root)
             estilo.configure("Treeview", rowheight=max(18, int(round(22 * self._ui_zoom))))
-            estilo.configure(
-                "Browser.Treeview",
-                rowheight=max(18, int(round((72 + 16) * self._ui_zoom))),
-            )
         except Exception:
             pass
 
@@ -988,7 +1037,7 @@ class App:
         self._ui_zoom = max(0.75, min(1.75, round(fator, 3)))
         self.root.tk.call("tk", "scaling", self._base_scaling * self._ui_zoom)
         self._atualizar_estilo_ui()
-        self.root.title(f"Removedor de Logos - {int(self._ui_zoom * 100)}%")
+        self.root.title(f"{NOME_APP} · {int(self._ui_zoom * 100)}%")
         return "break"
 
     def _aumentar_zoom_ui(self, event=None):
@@ -1026,7 +1075,7 @@ class App:
             from view.anuncio import AnuncioApp
 
             self._anuncio_app = AnuncioApp(self.root, container=self.tab_anuncio)
-            self.root.title("Removedor de Logos")
+            self.root.title(NOME_APP)
             self.tema.aplicar_em(self.tab_anuncio)
         except Exception as erro:
             self._aba_indisponivel(self.tab_anuncio, "Anúncio", erro)
@@ -1039,8 +1088,9 @@ class App:
                 self._mascara_app = LogoPainterApp(
                     self.root,
                     folder=str(Path(".").resolve()),
-                    iopaint_url="http://localhost:8080",
                     container=self.tab_mascara,
+                    obter_removedor=self.obter_removedor,
+                    tema=self.tema,
                 )
                 self.tema.aplicar_em(self.tab_mascara)
             except Exception as erro:
@@ -1050,6 +1100,7 @@ class App:
 
     def on_tab_changed(self, event):
         atual = self._aba_atual()
+        self._atualizar_nav()
         self._desativar_zoom_global()
         if atual is self.tab_anuncio:
             self._carregar_tela_anuncio()
@@ -1315,9 +1366,6 @@ class App:
                     return
 
                 self.root.after(0, self.resetar_progresso, len(imagens))
-                self.root.after(
-                    0, lambda: messagebox.showinfo("Info", "Iniciando remoção de logo...")
-                )
 
                 import numpy as np
 

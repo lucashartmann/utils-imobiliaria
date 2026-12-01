@@ -61,68 +61,68 @@ class AbaAutomatico(ttk.Frame):
         estilo = ttk.Style(self)
         estilo.configure("Auto.Treeview", rowheight=58)
 
-        cartao = ttk.Frame(self, style="Card.TFrame", padding=(16, 14))
-        cartao.pack(fill="x", padx=12, pady=(12, 8))
+        cabecalho = ttk.Frame(self, padding=(20, 18, 20, 0))
+        cabecalho.pack(fill="x")
+        ttk.Label(cabecalho, text="Remoção automática", style="Titulo.TLabel").pack(anchor="w")
+        ttk.Label(
+            cabecalho,
+            text="Cole o link do anúncio. As fotos são baixadas e a logo é encontrada e "
+            "removida em cada uma.",
+            style="Suave.TLabel",
+        ).pack(anchor="w", pady=(2, 0))
+
+        cartao = ttk.Frame(self, style="Card.TFrame", padding=(18, 14, 18, 16))
+        cartao.pack(fill="x", padx=20, pady=(14, 0))
+        cartao.columnconfigure(0, weight=3)
         cartao.columnconfigure(1, weight=1)
 
-        ttk.Label(cartao, text="Remoção automática de logo", style="Secao.TLabel").grid(
-            row=0, column=0, columnspan=4, sticky="w"
+        ttk.Label(cartao, text="Link do anúncio", style="CardRotulo.TLabel").grid(
+            row=0, column=0, sticky="w", pady=(0, 4)
         )
-        ttk.Label(
-            cartao,
-            text="Cole o link do anúncio: as fotos são baixadas, a logo é localizada "
-            "em cada uma e removida.",
-            style="CardSuave.TLabel",
-        ).grid(row=1, column=0, columnspan=4, sticky="w", pady=(2, 10))
-
-        ttk.Label(cartao, text="Link do anúncio", style="Card.TLabel").grid(
-            row=2, column=0, sticky="w", padx=(0, 10)
+        ttk.Label(cartao, text="Nome da pasta (opcional)", style="CardRotulo.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(10, 0), pady=(0, 4)
         )
         self.entrada_link = ttk.Entry(cartao)
-        self.entrada_link.grid(row=2, column=1, columnspan=2, sticky="ew")
+        self.entrada_link.grid(row=1, column=0, sticky="ew")
         self.entrada_link.bind("<Return>", lambda e: self._iniciar_por_link())
+        self.entrada_pasta = ttk.Entry(cartao)
+        self.entrada_pasta.grid(row=1, column=1, sticky="ew", padx=(10, 0))
         self.botao_processar = ttk.Button(
             cartao, text="Processar", style="Accent.TButton", command=self._iniciar_por_link
         )
-        self.botao_processar.grid(row=2, column=3, sticky="ew", padx=(10, 0))
+        self.botao_processar.grid(row=1, column=2, sticky="ew", padx=(10, 0))
 
-        ttk.Label(cartao, text="Nome da pasta", style="Card.TLabel").grid(
-            row=3, column=0, sticky="w", padx=(0, 10), pady=(8, 0)
-        )
-        self.entrada_pasta = ttk.Entry(cartao, width=32)
-        self.entrada_pasta.grid(row=3, column=1, sticky="w", pady=(8, 0))
-        ttk.Label(
-            cartao, text="opcional — por padrão vem do link", style="CardSuave.TLabel"
-        ).grid(row=3, column=2, sticky="w", padx=(10, 0), pady=(8, 0))
-
-        acoes = ttk.Frame(cartao, style="Card.TFrame")
-        acoes.grid(row=4, column=0, columnspan=4, sticky="ew", pady=(12, 0))
+        acoes = ttk.Frame(cartao, style="Plano.TFrame")
+        acoes.grid(row=2, column=0, columnspan=3, sticky="ew", pady=(12, 0))
         self.botao_pasta = ttk.Button(
-            acoes, text="Usar pasta já baixada…", command=self._iniciar_por_pasta
+            acoes, text="Usar pasta já baixada", style="CardPlano.TButton", command=self._iniciar_por_pasta
         )
         self.botao_pasta.pack(side="left")
         self.botao_cancelar = ttk.Button(
-            acoes, text="Cancelar", command=self._pedir_cancelamento, state="disabled"
+            acoes, text="Cancelar", style="CardPlano.TButton", command=self._pedir_cancelamento, state="disabled"
         )
-        self.botao_cancelar.pack(side="left", padx=(8, 0))
+        self.botao_cancelar.pack(side="left", padx=(4, 0))
         self.botao_destino = ttk.Button(
-            acoes, text="Abrir pasta de destino", command=self._abrir_destino
+            acoes, text="Abrir pasta de destino", style="CardPlano.TButton", command=self._abrir_destino
         )
         self.botao_destino.pack(side="right")
 
-        andamento = ttk.Frame(self)
-        andamento.pack(fill="x", padx=12, pady=(0, 8))
+        andamento = ttk.Frame(self, padding=(20, 14, 20, 10))
+        andamento.pack(fill="x")
         self.status = tk.StringVar(value="Pronto.")
         ttk.Label(andamento, textvariable=self.status, style="Suave.TLabel").pack(
             fill="x", anchor="w"
         )
-        self.progresso = ttk.Progressbar(andamento, maximum=100)
-        self.progresso.pack(fill="x", pady=(4, 0))
+        trilho = ttk.Frame(andamento, height=3)
+        trilho.pack(fill="x", pady=(8, 0))
+        trilho.pack_propagate(False)
+        self.progresso = ttk.Progressbar(trilho, maximum=100)
+        self.progresso.pack(fill="both", expand=True)
 
         corpo = ttk.PanedWindow(self, orient="horizontal")
-        corpo.pack(fill="both", expand=True, padx=12, pady=(0, 12))
+        corpo.pack(fill="both", expand=True, padx=20, pady=(0, 20))
 
-        lista = ttk.Frame(corpo)
+        lista = ttk.Frame(corpo, style="Card.TFrame", padding=1)
         corpo.add(lista, weight=1)
         barra = ttk.Scrollbar(lista, orient="vertical")
         barra.pack(side="right", fill="y")
@@ -144,7 +144,7 @@ class AbaAutomatico(ttk.Frame):
         previa = ttk.Frame(corpo)
         corpo.add(previa, weight=3)
         topo = ttk.Frame(previa)
-        topo.pack(fill="x", padx=(10, 0))
+        topo.pack(fill="x", padx=(4, 0))
         self.ver_mascara = tk.BooleanVar(value=False)
         ttk.Checkbutton(
             topo,
@@ -156,7 +156,7 @@ class AbaAutomatico(ttk.Frame):
         self.titulo_previa.pack(side="left")
 
         self.tela = tk.Canvas(previa, highlightthickness=1, bd=0)
-        self.tela.pack(fill="both", expand=True, padx=(10, 0), pady=(6, 0))
+        self.tela.pack(fill="both", expand=True, padx=(4, 0), pady=(8, 0))
         self.tela.bind("<Configure>", lambda e: self._agendar_redesenho())
 
     def _ao_mudar_tema(self):
@@ -446,9 +446,9 @@ class AbaAutomatico(ttk.Frame):
             tela.create_text(
                 largura // 2,
                 altura // 2,
-                text="As fotos aparecem aqui, antes e depois.",
+                text="As fotos aparecem aqui, com o antes e o depois.",
                 fill=c["texto_suave"],
-                font=("Segoe UI", 11),
+                font=(self.tema.familia, 10),
             )
             return
 
@@ -464,10 +464,10 @@ class AbaAutomatico(ttk.Frame):
             tela.create_text(
                 x0,
                 margem,
-                text=titulo.upper(),
+                text=titulo,
                 anchor="nw",
                 fill=c["texto_suave"],
-                font=("Segoe UI Semibold", 9),
+                font=(self.tema.familia, 9),
             )
             centro_x = x0 + largura_painel // 2
             centro_y = margem + rotulo + altura_painel // 2
@@ -480,7 +480,7 @@ class AbaAutomatico(ttk.Frame):
                     centro_y,
                     text="Aguardando…" if not original else "Não foi possível abrir",
                     fill=c["texto_suave"],
-                    font=("Segoe UI", 10),
+                    font=(self.tema.familia, 9),
                 )
                 continue
             self._previas.append(imagem)

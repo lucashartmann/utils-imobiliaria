@@ -10,38 +10,42 @@ from typing import Callable
 
 PALETAS = {
     "claro": {
-        "fundo": "#f3f4f7",
-        "superficie": "#fefefe",
-        "superficie2": "#e8ebf0",
-        "realce": "#dfe3ea",
-        "borda": "#d3d8e0",
-        "texto": "#1b2027",
-        "texto_suave": "#647084",
-        "destaque": "#2563eb",
-        "destaque_hover": "#1d4fd7",
-        "destaque_texto": "#fdfdfe",
-        "selecao": "#d9e6ff",
-        "sucesso": "#177a3e",
-        "aviso": "#a8590a",
-        "erro": "#b42323",
-        "tela": "#e4e7ec",
+        "fundo": "#f6f6f4",
+        "superficie": "#ffffff",
+        "superficie2": "#efefec",
+        "realce": "#e7e7e3",
+        "borda": "#e3e3df",
+        "borda_forte": "#cdcdc8",
+        "texto": "#1c1c1a",
+        "texto_suave": "#74746d",
+        "destaque": "#1f1f1d",
+        "destaque_hover": "#3b3b38",
+        "destaque_texto": "#fafaf8",
+        "foco": "#3d6b5a",
+        "selecao": "#e5ece8",
+        "sucesso": "#2f7a4f",
+        "aviso": "#94650f",
+        "erro": "#b3402e",
+        "tela": "#ededea",
     },
     "escuro": {
-        "fundo": "#14161b",
-        "superficie": "#1d2027",
-        "superficie2": "#272b34",
-        "realce": "#323743",
-        "borda": "#343946",
-        "texto": "#e7e9ee",
-        "texto_suave": "#98a2b3",
-        "destaque": "#3d7ff2",
-        "destaque_hover": "#5a94f7",
-        "destaque_texto": "#fdfdfe",
-        "selecao": "#27437a",
-        "sucesso": "#4bd58a",
-        "aviso": "#f5b944",
-        "erro": "#f47c7c",
-        "tela": "#0f1115",
+        "fundo": "#161615",
+        "superficie": "#1e1e1d",
+        "superficie2": "#262625",
+        "realce": "#2f2f2d",
+        "borda": "#2b2b29",
+        "borda_forte": "#3c3c39",
+        "texto": "#ebebe7",
+        "texto_suave": "#9b9b94",
+        "destaque": "#ebebe7",
+        "destaque_hover": "#ffffff",
+        "destaque_texto": "#161615",
+        "foco": "#7fb39f",
+        "selecao": "#283430",
+        "sucesso": "#74c495",
+        "aviso": "#ddb05a",
+        "erro": "#ec8b78",
+        "tela": "#111110",
     },
 }
 
@@ -103,14 +107,15 @@ class Tema:
 
     def _configurar_fontes(self) -> None:
         familias = set(tkfont.families(self.root))
-        familia = next(
-            (f for f in ("Segoe UI Variable Text", "Segoe UI") if f in familias), None
+        self.familia = next(
+            (f for f in ("Segoe UI Variable Text", "Segoe UI") if f in familias),
+            "TkDefaultFont",
         )
-        if not familia:
+        if self.familia == "TkDefaultFont":
             return
         for nome in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont"):
             try:
-                tkfont.nametofont(nome).configure(family=familia, size=10)
+                tkfont.nametofont(nome).configure(family=self.familia, size=10)
             except tk.TclError:
                 pass
 
@@ -127,6 +132,7 @@ class Tema:
     def _aplicar_ttk(self) -> None:
         c = self.cores
         e = self.estilo
+        familia = self.familia
 
         e.configure(
             ".",
@@ -137,56 +143,89 @@ class Tema:
             lightcolor=c["borda"],
             darkcolor=c["borda"],
             troughcolor=c["superficie2"],
-            focuscolor=c["destaque"],
-            selectbackground=c["destaque"],
-            selectforeground=c["destaque_texto"],
+            focuscolor=c["fundo"],
+            selectbackground=c["selecao"],
+            selectforeground=c["texto"],
             insertcolor=c["texto"],
         )
         e.map(".", foreground=[("disabled", c["texto_suave"])])
 
         e.configure("TFrame", background=c["fundo"])
-        e.configure("Card.TFrame", background=c["superficie"])
+        e.configure("Linha.TFrame", background=c["borda"])
+        e.configure(
+            "Card.TFrame",
+            background=c["superficie"],
+            bordercolor=c["borda"],
+            lightcolor=c["borda"],
+            darkcolor=c["borda"],
+            relief="solid",
+            borderwidth=1,
+        )
+        e.configure("Plano.TFrame", background=c["superficie"])
+
         e.configure("TLabel", background=c["fundo"], foreground=c["texto"])
         e.configure("Card.TLabel", background=c["superficie"], foreground=c["texto"])
         e.configure("Suave.TLabel", background=c["fundo"], foreground=c["texto_suave"])
+        e.configure("CardSuave.TLabel", background=c["superficie"], foreground=c["texto_suave"])
         e.configure(
-            "CardSuave.TLabel", background=c["superficie"], foreground=c["texto_suave"]
+            "Marca.TLabel",
+            background=c["fundo"],
+            foreground=c["texto"],
+            font=(familia, 12, "bold"),
         )
         e.configure(
             "Titulo.TLabel",
             background=c["fundo"],
             foreground=c["texto"],
-            font=("Segoe UI Semibold", 14),
+            font=(familia, 15, "bold"),
         )
         e.configure(
             "Secao.TLabel",
             background=c["superficie"],
             foreground=c["texto"],
-            font=("Segoe UI Semibold", 10),
+            font=(familia, 11, "bold"),
+        )
+        e.configure(
+            "Painel.TLabel",
+            background=c["fundo"],
+            foreground=c["texto"],
+            font=(familia, 10, "bold"),
+        )
+        e.configure(
+            "Rotulo.TLabel",
+            background=c["fundo"],
+            foreground=c["texto_suave"],
+            font=(familia, 9),
+        )
+        e.configure(
+            "CardRotulo.TLabel",
+            background=c["superficie"],
+            foreground=c["texto_suave"],
+            font=(familia, 9),
         )
 
-        e.configure(
-            "TButton",
-            background=c["superficie2"],
+        botao = dict(
+            background=c["superficie"],
             foreground=c["texto"],
-            bordercolor=c["borda"],
-            lightcolor=c["superficie2"],
-            darkcolor=c["superficie2"],
-            relief="flat",
-            padding=(12, 6),
-            focusthickness=1,
+            bordercolor=c["borda_forte"],
+            lightcolor=c["superficie"],
+            darkcolor=c["superficie"],
+            relief="solid",
+            borderwidth=1,
+            padding=(14, 6),
+            focusthickness=0,
+            focuscolor=c["superficie"],
         )
+        e.configure("TButton", **botao)
         e.map(
             "TButton",
-            background=[
-                ("disabled", c["superficie2"]),
-                ("pressed", c["borda"]),
-                ("active", c["realce"]),
-            ],
-            lightcolor=[("pressed", c["borda"]), ("active", c["realce"])],
-            darkcolor=[("pressed", c["borda"]), ("active", c["realce"])],
+            background=[("disabled", c["fundo"]), ("pressed", c["realce"]), ("active", c["superficie2"])],
+            lightcolor=[("pressed", c["realce"]), ("active", c["superficie2"])],
+            darkcolor=[("pressed", c["realce"]), ("active", c["superficie2"])],
+            bordercolor=[("disabled", c["borda"])],
             foreground=[("disabled", c["texto_suave"])],
         )
+
         e.configure(
             "Accent.TButton",
             background=c["destaque"],
@@ -194,65 +233,133 @@ class Tema:
             bordercolor=c["destaque"],
             lightcolor=c["destaque"],
             darkcolor=c["destaque"],
-            font=("Segoe UI Semibold", 10),
+            focuscolor=c["destaque"],
         )
         e.map(
             "Accent.TButton",
-            background=[
-                ("disabled", c["realce"]),
-                ("pressed", c["destaque_hover"]),
-                ("active", c["destaque_hover"]),
-            ],
+            background=[("disabled", c["realce"]), ("pressed", c["destaque_hover"]), ("active", c["destaque_hover"])],
             lightcolor=[("disabled", c["realce"]), ("active", c["destaque_hover"])],
             darkcolor=[("disabled", c["realce"]), ("active", c["destaque_hover"])],
             bordercolor=[("disabled", c["realce"]), ("active", c["destaque_hover"])],
             foreground=[("disabled", c["texto_suave"])],
         )
-        e.configure(
-            "Mini.TButton", padding=(6, 3), font=("Segoe UI", 9)
-        )
+
+        e.configure("Mini.TButton", padding=(8, 3), font=(familia, 9))
+
+        for nome, fundo in (("Plano.TButton", c["fundo"]), ("CardPlano.TButton", c["superficie"])):
+            e.configure(
+                nome,
+                background=fundo,
+                foreground=c["texto_suave"],
+                bordercolor=fundo,
+                lightcolor=fundo,
+                darkcolor=fundo,
+                focuscolor=fundo,
+                padding=(8, 5),
+            )
+            e.map(
+                nome,
+                background=[("pressed", c["realce"]), ("active", c["superficie2"])],
+                lightcolor=[("pressed", c["realce"]), ("active", c["superficie2"])],
+                darkcolor=[("pressed", c["realce"]), ("active", c["superficie2"])],
+                bordercolor=[("pressed", c["realce"]), ("active", c["superficie2"])],
+                foreground=[("active", c["texto"]), ("disabled", c["borda_forte"])],
+            )
+        e.configure("Plano.TButton", font=(familia, 9))
+        e.configure("CardPlano.TButton", font=(familia, 9))
+        e.configure("Tema.TButton", padding=6)
+        e.layout("Tema.TButton", e.layout("Plano.TButton"))
         e.configure(
             "Tema.TButton",
             background=c["fundo"],
+            bordercolor=c["fundo"],
             lightcolor=c["fundo"],
             darkcolor=c["fundo"],
-            bordercolor=c["borda"],
-            padding=(12, 5),
+            focuscolor=c["fundo"],
         )
+        e.map(
+            "Tema.TButton",
+            background=[("active", c["superficie2"])],
+            lightcolor=[("active", c["superficie2"])],
+            darkcolor=[("active", c["superficie2"])],
+            bordercolor=[("active", c["superficie2"])],
+        )
+
+        for nome, cor, peso in (
+            ("Nav.TButton", c["texto_suave"], "normal"),
+            ("NavAtivo.TButton", c["texto"], "bold"),
+        ):
+            e.configure(
+                nome,
+                background=c["fundo"],
+                foreground=cor,
+                bordercolor=c["fundo"],
+                lightcolor=c["fundo"],
+                darkcolor=c["fundo"],
+                focuscolor=c["fundo"],
+                padding=(2, 10, 2, 8),
+                font=(familia, 10, peso),
+            )
+            e.map(
+                nome,
+                background=[("active", c["fundo"])],
+                lightcolor=[("active", c["fundo"])],
+                darkcolor=[("active", c["fundo"])],
+                bordercolor=[("active", c["fundo"])],
+                foreground=[("active", c["texto"])],
+            )
+        e.configure("NavLinha.TFrame", background=c["fundo"])
+        e.configure("NavLinhaAtiva.TFrame", background=c["texto"])
 
         e.configure(
             "TEntry",
             fieldbackground=c["superficie"],
             foreground=c["texto"],
-            bordercolor=c["borda"],
+            bordercolor=c["borda_forte"],
             lightcolor=c["superficie"],
             darkcolor=c["superficie"],
             insertcolor=c["texto"],
-            padding=6,
+            selectbackground=c["selecao"],
+            selectforeground=c["texto"],
+            padding=(8, 6),
         )
         e.map(
             "TEntry",
-            bordercolor=[("focus", c["destaque"])],
-            lightcolor=[("focus", c["destaque"])],
-            darkcolor=[("focus", c["destaque"])],
+            bordercolor=[("focus", c["foco"])],
+            lightcolor=[("focus", c["superficie"])],
+            darkcolor=[("focus", c["superficie"])],
         )
 
+        for nome, fundo in (("TCheckbutton", c["fundo"]), ("Card.TCheckbutton", c["superficie"])):
+            e.configure(
+                nome,
+                background=fundo,
+                foreground=c["texto"],
+                indicatorbackground=c["superficie"],
+                indicatorforeground=c["texto"],
+                upperbordercolor=c["borda_forte"],
+                lowerbordercolor=c["borda_forte"],
+                focuscolor=fundo,
+            )
+            e.map(
+                nome,
+                background=[("active", fundo)],
+                indicatorbackground=[("selected", c["superficie"])],
+            )
+
+        e.configure("TNotebook", background=c["fundo"], borderwidth=0, tabmargins=0)
         e.configure(
-            "TCheckbutton",
+            "Plano.TNotebook",
             background=c["fundo"],
-            foreground=c["texto"],
-            indicatorbackground=c["superficie"],
-            indicatorforeground=c["destaque"],
+            bordercolor=c["fundo"],
+            lightcolor=c["fundo"],
+            darkcolor=c["fundo"],
+            borderwidth=0,
+            tabmargins=0,
+            padding=0,
         )
-        e.configure("Card.TCheckbutton", background=c["superficie"])
-        e.map(
-            "TCheckbutton",
-            background=[("active", c["fundo"])],
-            indicatorbackground=[("selected", c["superficie"])],
-        )
-        e.map("Card.TCheckbutton", background=[("active", c["superficie"])])
-
-        e.configure("TNotebook", background=c["fundo"], borderwidth=0, tabmargins=(8, 4, 8, 0))
+        e.layout("Plano.TNotebook.Tab", [])
+        e.layout("Plano.TNotebook", [("Notebook.client", {"sticky": "nswe"})])
         e.configure(
             "TNotebook.Tab",
             background=c["fundo"],
@@ -260,17 +367,12 @@ class Tema:
             bordercolor=c["fundo"],
             lightcolor=c["fundo"],
             darkcolor=c["fundo"],
-            padding=(18, 8),
-            font=("Segoe UI Semibold", 10),
+            padding=(16, 8),
         )
         e.map(
             "TNotebook.Tab",
             background=[("selected", c["superficie"]), ("active", c["superficie2"])],
-            foreground=[("selected", c["destaque"]), ("active", c["texto"])],
-            lightcolor=[("selected", c["superficie"])],
-            darkcolor=[("selected", c["superficie"])],
-            bordercolor=[("selected", c["borda"])],
-            padding=[("selected", (18, 8))],
+            foreground=[("selected", c["texto"]), ("active", c["texto"])],
         )
 
         e.configure(
@@ -278,10 +380,11 @@ class Tema:
             background=c["superficie"],
             fieldbackground=c["superficie"],
             foreground=c["texto"],
-            bordercolor=c["borda"],
-            lightcolor=c["borda"],
-            darkcolor=c["borda"],
-            borderwidth=1,
+            bordercolor=c["superficie"],
+            lightcolor=c["superficie"],
+            darkcolor=c["superficie"],
+            borderwidth=0,
+            relief="flat",
         )
         e.map(
             "Treeview",
@@ -290,28 +393,42 @@ class Tema:
         )
         e.configure(
             "Treeview.Heading",
-            background=c["superficie2"],
+            background=c["superficie"],
             foreground=c["texto_suave"],
             bordercolor=c["borda"],
-            lightcolor=c["superficie2"],
-            darkcolor=c["superficie2"],
+            lightcolor=c["superficie"],
+            darkcolor=c["superficie"],
             relief="flat",
-            padding=(8, 5),
-            font=("Segoe UI Semibold", 9),
+            padding=(10, 7),
+            font=(familia, 9),
         )
-        e.map("Treeview.Heading", background=[("active", c["realce"])])
+        e.map("Treeview.Heading", background=[("active", c["superficie2"])])
 
         e.configure(
-            "TProgressbar",
-            background=c["destaque"],
-            troughcolor=c["superficie2"],
-            bordercolor=c["superficie2"],
-            lightcolor=c["destaque"],
-            darkcolor=c["destaque"],
-            thickness=8,
+            "Horizontal.TProgressbar",
+            background=c["texto"],
+            troughcolor=c["realce"],
+            bordercolor=c["realce"],
+            lightcolor=c["texto"],
+            darkcolor=c["texto"],
+            thickness=3,
         )
 
-        for orientacao in ("Vertical", "Horizontal"):
+        for orientacao, lado in (("Vertical", "ns"), ("Horizontal", "ew")):
+            e.layout(
+                f"{orientacao}.TScrollbar",
+                [
+                    (
+                        f"{orientacao}.Scrollbar.trough",
+                        {
+                            "sticky": lado,
+                            "children": [
+                                (f"{orientacao}.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})
+                            ],
+                        },
+                    )
+                ],
+            )
             e.configure(
                 f"{orientacao}.TScrollbar",
                 background=c["realce"],
@@ -321,16 +438,20 @@ class Tema:
                 darkcolor=c["realce"],
                 arrowcolor=c["texto_suave"],
                 gripcount=0,
-                arrowsize=13,
+                arrowsize=8,
+                borderwidth=0,
+                relief="flat",
             )
             e.map(
                 f"{orientacao}.TScrollbar",
-                background=[("active", c["borda"]), ("disabled", c["superficie"])],
+                background=[("active", c["borda_forte"]), ("disabled", c["superficie"])],
+                lightcolor=[("active", c["borda_forte"])],
+                darkcolor=[("active", c["borda_forte"])],
                 arrowcolor=[("disabled", c["superficie"])],
             )
 
         e.configure("TPanedwindow", background=c["fundo"])
-        e.configure("Sash", sashthickness=8, gripcount=0)
+        e.configure("Sash", sashthickness=10, gripcount=0, background=c["fundo"], bordercolor=c["fundo"], lightcolor=c["fundo"], darkcolor=c["fundo"])
         e.configure(
             "TLabelframe",
             background=c["fundo"],
@@ -340,12 +461,7 @@ class Tema:
             relief="solid",
             borderwidth=1,
         )
-        e.configure(
-            "TLabelframe.Label",
-            background=c["fundo"],
-            foreground=c["texto_suave"],
-            font=("Segoe UI Semibold", 9),
-        )
+        e.configure("TLabelframe.Label", background=c["fundo"], foreground=c["texto_suave"])
         e.configure("TSeparator", background=c["borda"])
 
     def aplicar_em(self, widget: tk.Misc) -> None:

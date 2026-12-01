@@ -5,6 +5,34 @@ USER_AGENT = (
 
 
 def obter_html_renderizado(url: str) -> str | None:
+    return _html_selenium(url) or _html_playwright(url)
+
+
+def _html_playwright(url: str) -> str | None:
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as p:
+            navegador = p.chromium.launch(headless=True)
+            try:
+                pagina = navegador.new_page(
+                    user_agent=USER_AGENT,
+                    locale="pt-BR",
+                    viewport={"width": 1920, "height": 1080},
+                )
+                pagina.goto(url, wait_until="domcontentloaded", timeout=60000)
+                try:
+                    pagina.wait_for_load_state("networkidle", timeout=15000)
+                except Exception:
+                    pass
+                return pagina.content()
+            finally:
+                navegador.close()
+    except Exception:
+        return None
+
+
+def _html_selenium(url: str) -> str | None:
     try:
         from selenium import webdriver
         from selenium.webdriver.chrome.options import Options

@@ -1,4 +1,4 @@
-name: Build and Release Imob+
+name: Build e Release
 
 on:
   push:
@@ -6,34 +6,71 @@ on:
       - main
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build-and-release:
+  build:
     runs-on: windows-latest
+    env:
+      PLAYWRIGHT_BROWSERS_PATH: "0"
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
-      - name: Install dependencies
+      - name: Instalar dependências
         run: |
-          pip install -r requirements.txt --use-deprecated=legacy-resolver
+          python -m pip install --upgrade pip
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+          pip install -r requirements.txt
           pip install pyinstaller
+          python -m playwright install chromium
 
-      - name: Build executable with PyInstaller
-        run: pyinstaller --onedir `
-            --add-data "app.tcss;." `
-            --collect-submodules rich `
-            --collect-submodules textual `
-            --name "Imob+" `
-            main.py
+      - name: Baixar modelo LaMa
+        run: |
+          New-Item -ItemType Directory -Force modelos | Out-Null
+          Invoke-WebRequest -Uri "https://github.com/Sanster/models/releases/download/add_big_lama/big-lama.pt" -OutFile "modelos/big-lama.pt"
 
-      - name: Upload do artefato
-        uses: actions/upload-artifact@v4
+      - name: Gerar executável
+        run: >
+          pyinstaller main.py
+          --name Imob
+          --onedir
+          --windowed
+          --noconfirm
+          --icon assets/imob.ico
+          --add-data "assets;assets"
+          --add-data "modelos;modelos"
+          --collect-all playwright
+          --hidden-import utils.removedor_logo
+          --hidden-import utils.detector_logo
+          --hidden-import view.anuncio
+          --hidden-import view.pintarImagem
+
+      - name: Testar executável
+        run: |
+          $exe = "dist/Imob/Imob.exe"
+          if (-not (Test-Path $exe)) { throw "Imob.exe não foi gerado" }
+          $p = Start-Process $exe -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { throw "Imob.exe fechou ao abrir (código $($p.ExitCode))" }
+          Stop-Process -Id $p.Id -Force
+
+      - name: Compactar
+        run: Compress-Archive -Path dist/Imob -DestinationPath Imob-windows.zip -CompressionLevel Optimal
+
+      - name: Publicar release
+        uses: softprops/action-gh-release@v2
         with:
-          name: Imob+
-          path: dist/Imob+
+          tag_name: v${{ github.run_number }}
+          name: Imob ${{ github.run_number }}
+          body: |
+            Baixe o arquivo Imob-windows.zip, extraia e abra Imob.exe. Não é preciso instalar nada.
+
+            A aba Anúncio usa o Ollama, que precisa estar instalado à parte (ollama.com).
+          files: Imob-windows.zip
+          make_latest: true
