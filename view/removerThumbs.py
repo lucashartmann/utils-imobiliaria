@@ -196,7 +196,6 @@ def escolher_arquivo_para_manter(pasta: str, lista: list) -> tuple:
 
 
 def obter_metricas_midia(caminho: str) -> tuple:
-    # Tupla ordenada por prioridade para desempate entre arquivos de mesmo tamanho.
     fallback = (0.0, 0.0, 0, 0.0, 0.0)
     comando = [
         "ffprobe",
@@ -284,10 +283,9 @@ def obter_assinatura_thumb(caminho: str):
             imagem = Image.fromarray(frame_rgb)
         else:
             with Image.open(caminho) as imagem_aberta:
-                imagem = imagem_aberta.copy()
+                return hashlib.sha256(_normalizar_thumb(imagem_aberta)).hexdigest()
 
-        dados = _normalizar_thumb(imagem)
-        return hashlib.sha256(dados).hexdigest()
+        return hashlib.sha256(_normalizar_thumb(imagem)).hexdigest()
     except Exception:
         return None
 

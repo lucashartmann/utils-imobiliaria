@@ -22,14 +22,15 @@ class AnuncioApp:
         self.criar_interface()
 
     def verificar_modelos_imagem(self):
-        if not self.modelo_atual.listar_nome_modelos():
+        modelos = self.modelo_atual.listar_nome_modelos()
+        if not modelos:
             messagebox.showwarning(
                 "Aviso",
                 "Não há nenhum modelo do Ollama instalado"
             )
             return
 
-        for modelo in self.modelo_atual.listar_nome_modelos():
+        for modelo in modelos:
             self.modelo_atual.modelo = modelo
 
             if self.modelo_atual.suporta_imagem:
@@ -100,10 +101,10 @@ class AnuncioApp:
 
         for caminho in self.imagens:
             try:
-                img = Image.open(caminho)
-                img.thumbnail((150, 150))
-
-                foto = ImageTk.PhotoImage(img)
+                with Image.open(caminho) as img:
+                    img.draft("RGB", (150, 150))
+                    img.thumbnail((150, 150))
+                    foto = ImageTk.PhotoImage(img)
                 self.thumbnails.append(foto)
 
                 lbl = tk.Label(self.frame_imagens, image=foto)

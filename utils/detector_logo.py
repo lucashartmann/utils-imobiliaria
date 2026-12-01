@@ -1,16 +1,3 @@
-"""Automatic logo/watermark detection for a set of listing photos.
-
-A watermark sits at the same place in every photo of a listing while the
-scene behind it changes. So for photos of the same size, the median of the
-image gradients keeps the watermark edges and cancels the scene out.
-
-Logos learnt that way are then searched, at any position and scale, in the
-photos of every other size, adding up the evidence of all the photos of a
-size so that even a faint logo stands out. The best logos are also kept in a
-library on disk and searched in later listings, which is what covers a
-listing with too few photos to learn from.
-"""
-
 from __future__ import annotations
 
 import hashlib
@@ -23,56 +10,53 @@ from typing import Callable, Optional
 import cv2
 import numpy as np
 
-MIN_GRUPO = 4  # photos of the same size needed to learn a logo
-GRUPO_CONFIAVEL = 10  # with fewer photos, coincidences start passing for logos
-MAX_AMOSTRAS = 40  # photos used for the median (memory bound)
-LIMIAR_FORTE = 5.0  # consistent gradient that seeds a logo edge
-LIMIAR_FRACO = 1.8  # consistent gradient that extends a seeded edge
-CONSISTENCIA = 0.25  # an edge must show up in (1 - this) of the photos
-BORDA_IGNORADA = 3  # px at the photo border, where resizing leaves artefacts
-BURACO_PEQUENO = 0.015  # enclosed areas up to this share are always filled
-BURACO_GRANDE = 0.20  # ... and up to this one when the inside is brighter
-FLUXO_MINIMO = 1.0  # mean inward gradient that marks a solid logo
-AREA_MINIMA = 120  # px, smaller blobs are noise
-COBERTURA_MAXIMA = 0.22  # a "logo" covering more than this is not a logo
-NCC_MINIMO = 0.10  # per-photo confirmation that a learnt logo is present
+MIN_GRUPO = 4
+GRUPO_CONFIAVEL = 10
+MAX_AMOSTRAS = 40
+LIMIAR_FORTE = 5.0
+LIMIAR_FRACO = 1.8
+CONSISTENCIA = 0.25
+BORDA_IGNORADA = 3
+BURACO_PEQUENO = 0.015
+BURACO_GRANDE = 0.20
+FLUXO_MINIMO = 1.0
+AREA_MINIMA = 120
+COBERTURA_MAXIMA = 0.22
+NCC_MINIMO = 0.10
 ESCALAS = np.geomspace(0.45, 2.2, 33)
-MAX_BUSCA = 12  # photos averaged when searching a logo in a group
-PESO_MINIMO = 250  # edge pixels a logo needs to be searched reliably
-# a searched logo is accepted on significance (z) and edge coverage together
-GRUPO_Z, GRUPO_COBERTURA, GRUPO_PRODUTO = 9.5, 0.50, 6.5  # 4+ photos
-UNICA_Z, UNICA_COBERTURA = 14.0, 0.62  # a single photo: stricter
-COBERTURA_NA_FOTO = 0.20  # below this a photo of the group lacks the logo
-BIBLIOTECA_FOTOS = 6  # photos needed before a logo goes to the library
+MAX_BUSCA = 12
+PESO_MINIMO = 250
+GRUPO_Z, GRUPO_COBERTURA, GRUPO_PRODUTO = 9.5, 0.50, 6.5
+UNICA_Z, UNICA_COBERTURA = 14.0, 0.62
+COBERTURA_NA_FOTO = 0.20
+BIBLIOTECA_FOTOS = 6
 BIBLIOTECA_COBERTURA = 0.70
 BIBLIOTECA_PESO = 400
 BIBLIOTECA_MAXIMO = 60
-GRADIENTE_PRESENTE = 1.5  # gradient (along the logo's own) that counts as an edge
+GRADIENTE_PRESENTE = 1.5
 
 
 @dataclass
 class Logo:
-    """One connected logo learnt from a group of same-size photos."""
 
-    bbox: tuple[int, int, int, int]  # x0, y0, x1, y1
-    mascara: np.ndarray  # bool, bbox-sized
-    gx: np.ndarray  # median gradients, bbox-sized
+    bbox: tuple[int, int, int, int]
+    mascara: np.ndarray
+    gx: np.ndarray
     gy: np.ndarray
-    peso: np.ndarray  # bool, pixels that carry logo edges
-    origem: object = None  # photo size it was learnt from, or library file
+    peso: np.ndarray
+    origem: object = None
 
 
 @dataclass
 class Deteccao:
-    mascara: Optional[np.ndarray] = None  # uint8 0/255, image-sized
-    origem: str = ""  # "grupo", "modelo" or ""
+    mascara: Optional[np.ndarray] = None
+    origem: str = ""
     logos: int = 0
     erro: str = ""
-    tamanho: tuple[int, int] = field(default=(0, 0))  # w, h
+    tamanho: tuple[int, int] = field(default=(0, 0))
 
 
 def ler_imagem(caminho: str) -> Optional[np.ndarray]:
-    """Reads an image as BGR, tolerating non-ASCII paths and odd formats."""
     try:
         dados = np.fromfile(caminho, dtype=np.uint8)
         img = cv2.imdecode(dados, cv2.IMREAD_COLOR)
@@ -100,12 +84,6 @@ def _gradientes(img_bgr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def _preencher_buracos(
     mascara: np.ndarray, med_gx: np.ndarray, med_gy: np.ndarray
 ) -> np.ndarray:
-    """Fills the regions enclosed by logo edges.
-
-    Small ones (letter counters) are always filled. Big ones are filled only
-    when the edges around them say the inside is brighter than the outside,
-    i.e. the logo is a solid translucent shape rather than an outline.
-    """
     h, w = mascara.shape
     area_pequena = int(h * w * BURACO_PEQUENO)
     area_grande = int(h * w * BURACO_GRANDE)
@@ -121,7 +99,7 @@ def _preencher_buracos(
             x0, y0, x1, y1 = max(0, x - m), max(0, y - m), min(w, x + bw + m), min(h, y + bh + m)
             buraco = (rotulos[y0:y1, x0:x1] == i).astype(np.uint8)
             suave = cv2.GaussianBlur(buraco.astype(np.float32), (0, 0), 3)
-            nx = cv2.Sobel(suave, cv2.CV_32F, 1, 0, ksize=3)  # points inwards
+            nx = cv2.Sobel(suave, cv2.CV_32F, 1, 0, ksize=3)
             ny = cv2.Sobel(suave, cv2.CV_32F, 0, 1, ksize=3)
             norma = np.hypot(nx, ny)
             anel = (cv2.dilate(buraco, np.ones((11, 11), np.uint8)) > 0) & (buraco == 0)
@@ -138,7 +116,6 @@ def _preencher_buracos(
 
 
 def _sem_repetidas(caminhos: list[str], miniaturas: dict[str, np.ndarray]) -> list[str]:
-    """Drops near-identical photos, which would pass for a logo in the median."""
     unicas: list[str] = []
     for caminho in caminhos:
         mini = miniaturas[caminho]
@@ -148,7 +125,6 @@ def _sem_repetidas(caminhos: list[str], miniaturas: dict[str, np.ndarray]) -> li
 
 
 def _aprender_logos(grads: list[tuple[np.ndarray, np.ndarray]]) -> list[Logo]:
-    """Learns the logos shared by a group of same-size photos."""
     if len(grads) > MAX_AMOSTRAS:
         passo = len(grads) / MAX_AMOSTRAS
         grads = [grads[int(i * passo)] for i in range(MAX_AMOSTRAS)]
@@ -160,22 +136,17 @@ def _aprender_logos(grads: list[tuple[np.ndarray, np.ndarray]]) -> list[Logo]:
     mag = np.hypot(med_gx, med_gy)
     h, w = mag.shape
 
-    # A logo edge points the same way in nearly every photo; a scene edge
-    # does not. Score each pixel by the gradient that most photos reach
-    # along the median direction.
     seguro = np.maximum(mag, 1e-6)
     pilha_gx *= med_gx / seguro
     pilha_gy *= med_gy / seguro
     pilha_gx += pilha_gy
     del pilha_gy
-    # few photos: demand the edge in every one of them
     k = int(len(grads) * CONSISTENCIA) if len(grads) >= 8 else 0
     forca = np.partition(pilha_gx, k, axis=0)[k]
     del pilha_gx
     b = BORDA_IGNORADA
     forca[:b], forca[-b:], forca[:, :b], forca[:, -b:] = 0, 0, 0, 0
 
-    # hysteresis: weak edges only count when connected to a strong one
     fraco = (forca > LIMIAR_FRACO).astype(np.uint8)
     n, rotulos = cv2.connectedComponents(fraco, connectivity=8)
     if n <= 1:
@@ -185,7 +156,6 @@ def _aprender_logos(grads: list[tuple[np.ndarray, np.ndarray]]) -> list[Logo]:
     com_forte[0] = False
     bordas = com_forte[rotulos]
 
-    # join the edges of each stroke/letter into solid blobs
     solido = cv2.morphologyEx(
         bordas.astype(np.uint8) * 255,
         cv2.MORPH_CLOSE,
@@ -193,7 +163,6 @@ def _aprender_logos(grads: list[tuple[np.ndarray, np.ndarray]]) -> list[Logo]:
     )
     solido = _preencher_buracos(solido, med_gx, med_gy)
 
-    # letters of the same logo become one component
     unido = cv2.dilate(
         solido, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (25, 25))
     )
@@ -213,7 +182,7 @@ def _aprender_logos(grads: list[tuple[np.ndarray, np.ndarray]]) -> list[Logo]:
         fino = min(xs.max() - xs.min(), ys.max() - ys.min()) < 8
         na_borda = xs.min() <= 2 or ys.min() <= 2 or xs.max() >= w - 3 or ys.max() >= h - 3
         if fino and na_borda:
-            continue  # resize/border artefact, not a logo
+            continue
         recorte = regiao[y0:y1, x0:x1].astype(np.uint8) * 255
         recorte = cv2.dilate(
             recorte, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
@@ -230,12 +199,11 @@ def _aprender_logos(grads: list[tuple[np.ndarray, np.ndarray]]) -> list[Logo]:
 
     coberto = sum(int(l.mascara.sum()) for l in logos)
     if coberto > h * w * COBERTURA_MAXIMA:
-        return []  # photos too similar to each other: nothing trustworthy
+        return []
     return logos
 
 
 def _ncc(logo: Logo, gx: np.ndarray, gy: np.ndarray) -> float:
-    """How strongly the learnt logo edges show up in one photo (-1..1)."""
     x0, y0, x1, y1 = logo.bbox
     p = logo.peso
     ix, iy = gx[y0:y1, x0:x1][p], gy[y0:y1, x0:x1][p]
@@ -255,7 +223,6 @@ def _reduzir(a: np.ndarray) -> np.ndarray:
 
 
 def _escalar(logo: Logo, escala: float):
-    """The logo's mask, edge pixels and gradients resized by `escala`."""
     th, tw = logo.mascara.shape
     nw, nh = max(2, int(round(tw * escala))), max(2, int(round(th * escala)))
     interp = cv2.INTER_AREA if escala < 1 else cv2.INTER_LINEAR
@@ -267,7 +234,6 @@ def _escalar(logo: Logo, escala: float):
 
 
 def _respostas(campos: list[np.ndarray], tgx, tgy, escala: float):
-    """Mean match map of a logo, resized by `escala`, over the photos."""
     h, w = campos[0].shape[:2]
     th, tw = tgx.shape
     nw, nh = int(round(tw * escala)), int(round(th * escala))
@@ -289,14 +255,6 @@ def _respostas(campos: list[np.ndarray], tgx, tgy, escala: float):
 
 
 def _buscar(campos: list[np.ndarray], campos_menores: list[np.ndarray], logo: Logo):
-    """Searches a logo, at any position and scale, in photos of the same size.
-
-    `campos` are half-resolution gradient fields (`campos_menores`, quarter).
-    The match maps of all the photos are averaged, so a logo that is faint in
-    each photo still stands out. Every scale is tried at quarter resolution
-    and the most promising ones again at half resolution.
-    Returns (significance, scale, x, y) in full-resolution pixels, or None.
-    """
     if len(campos) > MAX_BUSCA:
         indices = [int(i * len(campos) / MAX_BUSCA) for i in range(MAX_BUSCA)]
         campos = [campos[i] for i in indices]
@@ -324,8 +282,6 @@ def _buscar(campos: list[np.ndarray], campos_menores: list[np.ndarray], logo: Lo
 
 
 def _cobertura(peso, tgx, tgy, gx, gy, x: int, y: int) -> tuple[float, int, int]:
-    """Share of the logo's edge pixels that the photo reproduces, trying small
-    shifts around (x, y). Returns (share, best x, best y)."""
     nh, nw = peso.shape
     h, w = gx.shape
     norma = np.hypot(tgx, tgy)
@@ -346,9 +302,7 @@ def _cobertura(peso, tgx, tgy, gx, gy, x: int, y: int) -> tuple[float, int, int]
     return melhor
 
 
-# ------------------------------------------------------------------ library
 def carregar_biblioteca(pasta: Optional[str]) -> list[Logo]:
-    """Logos learnt in previous listings."""
     logos: list[Logo] = []
     if not pasta or not os.path.isdir(pasta):
         return logos
@@ -374,7 +328,6 @@ def carregar_biblioteca(pasta: Optional[str]) -> list[Logo]:
 
 
 def _mesmo_logo(a: Logo, b: Logo) -> bool:
-    """Whether two learnt logos are the same artwork (possibly at other scale)."""
     ha, wa = a.mascara.shape
     hb, wb = b.mascara.shape
     if not 0.85 < (wa / ha) / (wb / hb) < 1.18:
@@ -410,13 +363,10 @@ def _guardar_na_biblioteca(pasta: str, logo: Logo, biblioteca: list[Logo]) -> No
             Logo(logo.bbox, logo.mascara, logo.gx, logo.gy, logo.peso, origem=nome)
         )
     except Exception:
-        pass  # the library is a bonus; never fail a run because of it
+        pass
 
 
-# ------------------------------------------------------------------- driver
 def _ja_coberto(mascara: np.ndarray, x0: int, y0: int, forma: np.ndarray) -> bool:
-    """Whether most of a logo's shape is already masked (same logo found twice).
-    Two different logos may overlap, so a partial overlap does not count."""
     regiao = mascara[y0 : y0 + forma.shape[0], x0 : x0 + forma.shape[1]]
     forma = forma[: regiao.shape[0], : regiao.shape[1]]
     total = int(forma.sum())
@@ -429,7 +379,6 @@ def detectar_logos(
     cancelado: Optional[Callable[[], bool]] = None,
     pasta_biblioteca: Optional[str] = None,
 ) -> dict[str, Deteccao]:
-    """Returns, for every photo, the mask of the logos found in it."""
     resultados: dict[str, Deteccao] = {c: Deteccao() for c in caminhos}
     grads: dict[str, tuple[np.ndarray, np.ndarray]] = {}
     miniaturas: dict[str, np.ndarray] = {}
@@ -453,7 +402,6 @@ def detectar_logos(
         if ao_progresso:
             ao_progresso(i + 1, total)
 
-    # 1. learn the logos of every photo size that has enough distinct photos
     distintas: dict[tuple[int, int], list[str]] = {}
     logos_por_grupo: dict[tuple[int, int], list[Logo]] = {}
     for tamanho, membros in grupos.items():
@@ -464,8 +412,6 @@ def detectar_logos(
                 logo.origem = tamanho
             logos_por_grupo[tamanho] = logos
 
-    # Logos learnt from many photos are reliable and double as templates for
-    # the other photo sizes. The biggest group always counts as reliable.
     ordem = sorted(logos_por_grupo, key=lambda t: -len(distintas[t]))
     confiaveis = {
         t for i, t in enumerate(ordem) if i == 0 or len(distintas[t]) >= GRUPO_CONFIAVEL
@@ -473,13 +419,10 @@ def detectar_logos(
     biblioteca = carregar_biblioteca(pasta_biblioteca)
     modelos: list[Logo] = []
     for logo in [l for t in ordem if t in confiaveis for l in logos_por_grupo[t]] + biblioteca:
-        # the same logo learnt twice (two photo sizes, or already in the
-        # library) would only be searched twice
         if not any(_mesmo_logo(logo, m) for m in modelos):
             modelos.append(logo)
     modelos = [m for m in modelos if int(m.peso.sum()) >= PESO_MINIMO]
 
-    # 2. find the logos of every photo
     feitos = float(len(caminhos))
     for tamanho, membros in grupos.items():
         if cancelado and cancelado():
@@ -497,7 +440,6 @@ def detectar_logos(
             contagem[membro] += 1
             origens[membro] = origens[membro] or origem
 
-        # logos learnt from this very group sit exactly where they were learnt
         if confiavel:
             for logo in logos_por_grupo[tamanho]:
                 x0, y0, _, _ = logo.bbox
@@ -505,7 +447,6 @@ def detectar_logos(
                     if _ncc(logo, *grads[membro]) >= NCC_MINIMO:
                         marcar(membro, x0, y0, logo.mascara, "grupo")
 
-        # logos known from the other sizes and from the library
         campos = [_campo(_reduzir(grads[m][0]), _reduzir(grads[m][1])) for m in distintas[tamanho]]
         menores = [_campo(_reduzir(c[..., 0]), _reduzir(c[..., 1])) for c in campos]
         aceitos = []
@@ -531,7 +472,6 @@ def detectar_logos(
             if aceito:
                 aceitos.append((z * tipica, forma, coberturas))
 
-        # strongest first, so a weaker lookalike never displaces the real logo
         for _, forma, coberturas in sorted(aceitos, key=lambda a: -a[0]):
             for membro in membros:
                 cobertura, x0, y0 = coberturas[membro]
@@ -541,7 +481,6 @@ def detectar_logos(
                     continue
                 marcar(membro, x0, y0, forma, "modelo")
 
-        # a small group's own findings only fill what nothing reliable covered
         if not confiavel:
             for logo in logos_por_grupo.get(tamanho, []):
                 x0, y0, _, _ = logo.bbox
@@ -560,7 +499,6 @@ def detectar_logos(
         if ao_progresso:
             ao_progresso(min(int(feitos), total), total)
 
-    # 3. remember the clearest logos for the next listings
     if pasta_biblioteca:
         for tamanho in confiaveis:
             if len(distintas[tamanho]) < BIBLIOTECA_FOTOS:

@@ -59,34 +59,184 @@ class SaveResultDialog(tk.Toplevel):
         self.destroy()
 
 
-class CriarMascaraDialog(tk.Toplevel):
+class Pincel:
+    def _iniciar_pincel(self):
+        self.mask: Optional[PILImage.Image] = None
+        self._draw: Optional[ImageDraw.ImageDraw] = None
+        self._undo_stack: list[bytes] = []
+        self._mouse_down = False
+        self._redesenho_pendente = None
+        self.brush_size = 20
+        self.erase_mode = False
+        self.zoom = 1.0
+
+    def _ligar_eventos(self, canvas: tk.Canvas):
+        canvas.bind("<ButtonPress-1>", lambda e: self._iniciar_traco(e, False))
+        canvas.bind("<B1-Motion>", self._on_mouse_move)
+        canvas.bind("<ButtonRelease-1>", self._on_mouse_up)
+        canvas.bind("<ButtonPress-3>", lambda e: self._iniciar_traco(e, True))
+        canvas.bind("<B3-Motion>", self._on_mouse_move)
+        canvas.bind("<ButtonRelease-3>", self._on_mouse_up)
+        for evento in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            canvas.bind(evento, self._on_scroll)
+
+    def _definir_mascara(self, mascara: PILImage.Image):
+        self.mask = mascara
+        self._draw = ImageDraw.Draw(mascara)
+
+    def _redesenhar(self):
+        raise NotImplementedError
+
+    def _status(self, msg: str):
+        pass
+
+    def _mostrar_info(self, msg: str):
+        pass
+
+    def info_pincel(self) -> str:
+        return f"{self.brush_size}px  zoom:{self.zoom:.1f}×"
+
+    def _agendar_redesenho(self):
+        if self._redesenho_pendente is None:
+            self._redesenho_pendente = self.after_idle(self._executar_redesenho)
+
+    def _executar_redesenho(self):
+        self._redesenho_pendente = None
+        self._redesenhar()
+
+    def _para_mascara(self, cx, cy):
+        w, h = self.mask.size
+        px = int(self.canvas.canvasx(cx) / self.zoom)
+        py = int(self.canvas.canvasy(cy) / self.zoom)
+        return max(0, min(w - 1, px)), max(0, min(h - 1, py))
+
+    def _paint_at(self, cx, cy):
+        if self._draw is None:
+            return
+        px, py = self._para_mascara(cx, cy)
+        r = self.brush_size
+        self._draw.ellipse([px - r, py - r, px + r, py + r], fill=0 if self.erase_mode else 255)
+        self._agendar_redesenho()
+
+    def _iniciar_traco(self, event, apagar: bool):
+        if self.mask is None:
+            return
+        self.erase_mode = apagar
+        self._mouse_down = True
+        self.push_undo()
+        self._paint_at(event.x, event.y)
+
+    def _on_mouse_move(self, event):
+        if self._mouse_down:
+            self._paint_at(event.x, event.y)
+
+    def _on_mouse_up(self, event):
+        self._mouse_down = False
+
+    def _on_scroll(self, event):
+        if event.num == 4 or event.delta > 0:
+            self.zoom_in()
+        else:
+            self.zoom_out()
+
+    def _definir_zoom(self, zoom: float):
+        self.zoom = zoom
+        self._redesenhar()
+
+    def zoom_in(self):
+        self._definir_zoom(min(8.0, round(self.zoom * 1.25, 3)))
+
+    def zoom_out(self):
+        self._definir_zoom(max(0.1, round(self.zoom / 1.25, 3)))
+
+    def zoom_reset(self):
+        self._definir_zoom(1.0)
+
+    def brush_smaller(self):
+        self.brush_size = max(2, self.brush_size - 5)
+        self._mostrar_info(self.info_pincel())
+
+    def brush_bigger(self):
+        self.brush_size = min(200, self.brush_size + 10)
+        self._mostrar_info(self.info_pincel())
+
+    def push_undo(self):
+        if self.mask is None:
+            return
+        self._undo_stack.append(self.mask.tobytes())
+        if len(self._undo_stack) > 50:
+            self._undo_stack.pop(0)
+
+    def undo(self):
+        if not self._undo_stack or self.mask is None:
+            self._status("Nada para desfazer")
+            return
+        self._definir_mascara(PILImage.frombytes("L", self.mask.size, self._undo_stack.pop()))
+        self._redesenhar()
+        self._status("Desfeito")
+
+    def clear_mask(self):
+        if self.mask is None:
+            return
+        self.push_undo()
+        self._definir_mascara(PILImage.new("L", self.mask.size, 0))
+        self._redesenhar()
+        self._status("Máscara limpa")
+
+    def _criar_canvas(self, parent, bg):
+        hbar = tk.Scrollbar(parent, orient="horizontal")
+        hbar.pack(side="bottom", fill="x")
+        vbar = tk.Scrollbar(parent, orient="vertical")
+        vbar.pack(side="right", fill="y")
+        self.canvas = tk.Canvas(
+            parent,
+            bg=bg,
+            cursor="crosshair",
+            xscrollcommand=hbar.set,
+            yscrollcommand=vbar.set,
+        )
+        self.canvas.pack(fill="both", expand=True)
+        hbar.config(command=self.canvas.xview)
+        vbar.config(command=self.canvas.yview)
+        self._tk_img = None
+        self._ligar_eventos(self.canvas)
+
+    def _exibir(self, imagem: PILImage.Image):
+        if self._tk_img is not None and (self._tk_img.width(), self._tk_img.height()) == imagem.size:
+            self._tk_img.paste(imagem)
+        else:
+            self._tk_img = ImageTk.PhotoImage(imagem)
+            self.canvas.delete("all")
+            self.canvas.create_image(0, 0, anchor="nw", image=self._tk_img)
+        self.canvas.configure(scrollregion=(0, 0, imagem.width, imagem.height))
+        self._mostrar_info(self.info_pincel())
+
+    def _tamanho_zoom(self):
+        w, h = self.mask.size
+        return max(1, int(w * self.zoom)), max(1, int(h * self.zoom))
+
+
+class CriarMascaraDialog(Pincel, tk.Toplevel):
     def __init__(self, parent, callback, width=800, height=600):
-        super().__init__(parent)
+        tk.Toplevel.__init__(self, parent)
+        self._iniciar_pincel()
         self.title("Criar Máscara")
         self.geometry("1200x800")
         self.resizable(True, True)
         self.callback = callback
-        self._mask_w = width
-        self._mask_h = height
-        self.brush_size = 20
-        self.erase_mode = False
-        self.zoom = 1.0
-        self._mouse_down = False
-        self._undo_stack: list[bytes] = []
-        self.mask = PILImage.new("L", (self._mask_w, self._mask_h), 0)
-        self._draw = ImageDraw.Draw(self.mask)
-        self._build_ui()
-        self._refresh()
-        self.bind("<Control-z>", lambda e: self._undo())
-        self.bind("<c>", lambda e: self._clear())
+        self._definir_mascara(PILImage.new("L", (width, height), 0))
+        self._build_ui(width, height)
+        self._redesenhar()
+        self.bind("<Control-z>", lambda e: self.undo())
+        self.bind("<c>", lambda e: self.clear_mask())
 
-    def _build_ui(self):
+    def _build_ui(self, width, height):
         top = tk.Frame(self, bg="#2b2b2b")
         top.pack(fill="x")
         tk.Label(top, text="Tamanho:", bg="#2b2b2b",
                  fg="white").pack(side="left", padx=(8, 2))
-        self._var_w = tk.StringVar(value=str(self._mask_w))
-        self._var_h = tk.StringVar(value=str(self._mask_h))
+        self._var_w = tk.StringVar(value=str(width))
+        self._var_h = tk.StringVar(value=str(height))
         tk.Entry(top, textvariable=self._var_w,
                  width=6).pack(side="left", padx=2)
         tk.Label(top, text="×", bg="#2b2b2b", fg="white").pack(side="left")
@@ -108,45 +258,22 @@ class CriarMascaraDialog(tk.Toplevel):
         self._build_side(side)
         frame_canvas = tk.Frame(main)
         frame_canvas.pack(side="left", fill="both", expand=True)
-        self._hbar = tk.Scrollbar(frame_canvas, orient="horizontal")
-        self._hbar.pack(side="bottom", fill="x")
-        self._vbar = tk.Scrollbar(frame_canvas, orient="vertical")
-        self._vbar.pack(side="right", fill="y")
-        self.canvas = tk.Canvas(
-            frame_canvas,
-            bg="black",
-            cursor="crosshair",
-            xscrollcommand=self._hbar.set,
-            yscrollcommand=self._vbar.set,
-        )
-        self.canvas.pack(fill="both", expand=True)
-        self._hbar.config(command=self.canvas.xview)
-        self._vbar.config(command=self.canvas.yview)
-
-        self.canvas.bind("<ButtonPress-1>", self._on_mouse_down)
-        self.canvas.bind("<B1-Motion>", self._on_mouse_move)
-        self.canvas.bind("<ButtonRelease-1>", self._on_mouse_up)
-        self.canvas.bind("<ButtonPress-3>", self._on_mouse_down_erase)
-        self.canvas.bind("<B3-Motion>", self._on_mouse_move)
-        self.canvas.bind("<ButtonRelease-3>", self._on_mouse_up)
-        self.canvas.bind("<MouseWheel>", self._on_scroll)
-        self.canvas.bind("<Button-4>", self._on_scroll)
-        self.canvas.bind("<Button-5>", self._on_scroll)
+        self._criar_canvas(frame_canvas, "black")
         self._status_var = tk.StringVar(
             value="Pinte a máscara • Esq=branco  Dir=apagar  Scroll=zoom")
         tk.Label(self, textvariable=self._status_var, anchor="w",
                  bg="#111", fg="#aaa").pack(fill="x")
 
     def _build_side(self, parent):
-        def lbl(text, **kw):
+        def lbl(text):
             tk.Label(parent, text=text, bg="#1e1e1e", fg="#cccccc",
                      anchor="w").pack(fill="x", padx=8, pady=(6, 0))
 
-        def btn(text, cmd, **kw):
-            ttk.Button(parent, text=text, command=cmd, **kw).pack(
+        def btn(text, cmd):
+            ttk.Button(parent, text=text, command=cmd).pack(
                 fill="x", padx=8, pady=2)
 
-        lbl("Máscara", font=("", 10, "bold"))
+        lbl("Máscara")
         lbl("──────────────")
 
         lbl("Modo")
@@ -157,15 +284,21 @@ class CriarMascaraDialog(tk.Toplevel):
         self._brush_lbl = tk.StringVar(value=f"{self.brush_size}px")
         tk.Label(parent, textvariable=self._brush_lbl, bg="#1e1e1e",
                  fg="#56a0d3").pack(fill="x", padx=8)
-        btn("−  Menor", self._brush_smaller)
-        btn("+  Maior", self._brush_bigger)
+        btn("−  Menor", self.brush_smaller)
+        btn("+  Maior", self.brush_bigger)
         lbl("Zoom")
-        btn("Zoom In", self._zoom_in)
-        btn("Zoom Out", self._zoom_out)
-        btn("1:1 Reset", self._zoom_reset)
+        btn("Zoom In", self.zoom_in)
+        btn("Zoom Out", self.zoom_out)
+        btn("1:1 Reset", self.zoom_reset)
         lbl("──────────────")
-        btn("↩ Desfazer (Ctrl+Z)", self._undo)
-        btn("🗑  Limpar (C)", self._clear)
+        btn("↩ Desfazer (Ctrl+Z)", self.undo)
+        btn("🗑  Limpar (C)", self.clear_mask)
+
+    def _status(self, msg: str):
+        self._status_var.set(msg)
+
+    def _mostrar_info(self, msg: str):
+        self._brush_lbl.set(msg)
 
     def _apply_size(self):
         try:
@@ -175,275 +308,73 @@ class CriarMascaraDialog(tk.Toplevel):
             messagebox.showerror(
                 "Erro", "Largura e altura devem ser números inteiros.", parent=self)
             return
-        self._mask_w, self._mask_h = w, h
         self._undo_stack.clear()
-        self.mask = PILImage.new("L", (w, h), 0)
-        self._draw = ImageDraw.Draw(self.mask)
-        self.zoom = 1.0
-        self._refresh()
+        self._definir_mascara(PILImage.new("L", (w, h), 0))
+        self.zoom_reset()
 
-    def _canvas_to_mask(self, cx, cy):
-        sx = self.canvas.canvasx(cx)
-        sy = self.canvas.canvasy(cy)
-        px = int(sx / self.zoom)
-        py = int(sy / self.zoom)
-        px = max(0, min(self._mask_w - 1, px))
-        py = max(0, min(self._mask_h - 1, py))
-        return px, py
-
-    def _paint_at(self, cx, cy):
-        px, py = self._canvas_to_mask(cx, cy)
-        r = self.brush_size
-        color = 0 if self.erase_mode else 255
-        self._draw.ellipse([px - r, py - r, px + r, py + r], fill=color)
-        self._refresh()
-
-    def _on_mouse_down(self, event):
-        self._mouse_down = True
-        self.erase_mode = False
-        self._push_undo()
-        self._paint_at(event.x, event.y)
-
-    def _on_mouse_down_erase(self, event):
-        self._mouse_down = True
-        self.erase_mode = True
-        self._push_undo()
-        self._paint_at(event.x, event.y)
-
-    def _on_mouse_move(self, event):
-        if self._mouse_down:
-            self._paint_at(event.x, event.y)
-
-    def _on_mouse_up(self, event):
-        self._mouse_down = False
-
-    def _on_scroll(self, event):
-        if event.num == 4 or event.delta > 0:
-            self._zoom_in()
-        else:
-            self._zoom_out()
-
-    def _zoom_in(self):
-        self.zoom = min(8.0, round(self.zoom * 1.25, 3))
-        self._refresh()
-
-    def _zoom_out(self):
-        self.zoom = max(0.1, round(self.zoom / 1.25, 3))
-        self._refresh()
-
-    def _zoom_reset(self):
-        self.zoom = 1.0
-        self._refresh()
-
-    def _refresh(self):
-        nw = max(1, int(self._mask_w * self.zoom))
-        nh = max(1, int(self._mask_h * self.zoom))
-        display = self.mask.resize((nw, nh), PILImage.NEAREST).convert("RGB")
-        self._tk_img = ImageTk.PhotoImage(display)
-        self.canvas.delete("all")
-        self.canvas.create_image(0, 0, anchor="nw", image=self._tk_img)
-        self.canvas.configure(scrollregion=(0, 0, nw, nh))
-        self._brush_lbl.set(f"{self.brush_size}px  zoom:{self.zoom:.1f}×")
-
-    def _push_undo(self):
-        self._undo_stack.append(self.mask.tobytes())
-        if len(self._undo_stack) > 50:
-            self._undo_stack.pop(0)
-
-    def _undo(self):
-        if not self._undo_stack:
-            self._status_var.set("Nada para desfazer")
-            return
-        data = self._undo_stack.pop()
-        self.mask = PILImage.frombytes("L", (self._mask_w, self._mask_h), data)
-        self._draw = ImageDraw.Draw(self.mask)
-        self._refresh()
-        self._status_var.set("Desfeito")
-
-    def _clear(self):
-        self._push_undo()
-        self.mask = PILImage.new("L", (self._mask_w, self._mask_h), 0)
-        self._draw = ImageDraw.Draw(self.mask)
-        self._refresh()
-        self._status_var.set("Máscara limpa")
+    def _redesenhar(self):
+        self._exibir(self.mask.resize(self._tamanho_zoom(), PILImage.NEAREST).convert("RGB"))
 
     def _set_paint(self):
         self.erase_mode = False
-        self._status_var.set("Modo: Pintar")
+        self._status("Modo: Pintar")
 
     def _set_erase(self):
         self.erase_mode = True
-        self._status_var.set("Modo: Apagar")
-
-    def _brush_smaller(self):
-        self.brush_size = max(2, self.brush_size - 5)
-        self._brush_lbl.set(f"{self.brush_size}px  zoom:{self.zoom:.1f}×")
-
-    def _brush_bigger(self):
-        self.brush_size = min(200, self.brush_size + 10)
-        self._brush_lbl.set(f"{self.brush_size}px  zoom:{self.zoom:.1f}×")
+        self._status("Modo: Apagar")
 
     def _confirm(self):
         self.callback(self.mask.copy())
         self.destroy()
 
 
-class MaskCanvas(tk.Frame):
+class MaskCanvas(Pincel, tk.Frame):
     def __init__(self, parent, on_status=None, on_brush_info=None, **kwargs):
-        super().__init__(parent, **kwargs)
+        tk.Frame.__init__(self, parent, **kwargs)
+        self._iniciar_pincel()
         self.on_status = on_status or (lambda msg: None)
         self.on_brush_info = on_brush_info or (lambda msg: None)
         self.orig: Optional[PILImage.Image] = None
-        self.mask: Optional[PILImage.Image] = None
-        self._draw: Optional[ImageDraw.ImageDraw] = None
-        self._undo_stack: list[bytes] = []
-        self._mouse_down = False
-        self.brush_size = 20
-        self.erase_mode = False
-        self.zoom = 1.0
-        self._tk_img = None
-        self._hbar = tk.Scrollbar(self, orient="horizontal")
-        self._hbar.pack(side="bottom", fill="x")
-        self._vbar = tk.Scrollbar(self, orient="vertical")
-        self._vbar.pack(side="right", fill="y")
+        self._camadas = None
+        self._criar_canvas(self, "#1e1e1e")
 
-        self.canvas = tk.Canvas(
-            self,
-            bg="#1e1e1e",
-            cursor="crosshair",
-            xscrollcommand=self._hbar.set,
-            yscrollcommand=self._vbar.set,
-        )
-        self.canvas.pack(fill="both", expand=True)
-        self._hbar.config(command=self.canvas.xview)
-        self._vbar.config(command=self.canvas.yview)
+    def _status(self, msg: str):
+        self.on_status(msg)
 
-        self.canvas.bind("<ButtonPress-1>", self._on_mouse_down)
-        self.canvas.bind("<B1-Motion>", self._on_mouse_move)
-        self.canvas.bind("<ButtonRelease-1>", self._on_mouse_up)
-        self.canvas.bind("<ButtonPress-3>", self._on_mouse_down_erase)
-        self.canvas.bind("<B3-Motion>", self._on_mouse_move)
-        self.canvas.bind("<ButtonRelease-3>", self._on_mouse_up)
-        self.canvas.bind("<MouseWheel>", self._on_scroll)
-        self.canvas.bind("<Button-4>", self._on_scroll)
-        self.canvas.bind("<Button-5>", self._on_scroll)
+    def _mostrar_info(self, msg: str):
+        self.on_brush_info(msg)
 
     def load_image(self, path: Path):
-        self.orig = PILImage.open(path).convert("RGBA")
-        self.mask = PILImage.new("L", self.orig.size, 0)
-        self._draw = ImageDraw.Draw(self.mask)
+        with PILImage.open(path) as imagem:
+            self.orig = imagem.convert("RGBA")
+        self._definir_mascara(PILImage.new("L", self.orig.size, 0))
         self._undo_stack.clear()
+        self._camadas = None
         self.zoom = 1.0
-        self._refresh_display()
+        self._redesenhar()
 
-    def _make_composite(self) -> PILImage.Image:
+    def _obter_camadas(self):
+        if self._camadas is None or self._camadas[0] != self.zoom:
+            base = self.orig.convert("RGB")
+            destaque = PILImage.alpha_composite(
+                self.orig, PILImage.new("RGBA", self.orig.size, (220, 50, 50, 160))
+            ).convert("RGB")
+            if self.zoom != 1.0:
+                tamanho = self._tamanho_zoom()
+                base = base.resize(tamanho, PILImage.NEAREST)
+                destaque = destaque.resize(tamanho, PILImage.NEAREST)
+            self._camadas = (self.zoom, base, destaque)
+        return self._camadas[1], self._camadas[2]
+
+    def _redesenhar(self):
         if self.orig is None:
-            return PILImage.new("RGB", (400, 300), (30, 30, 30))
-        base = self.orig.copy()
-        overlay = PILImage.new("RGBA", base.size, (255, 0, 0, 0))
-        red = PILImage.new("RGBA", base.size, (220, 50, 50, 160))
-        overlay.paste(red, mask=self.mask)
-        comp = PILImage.alpha_composite(base, overlay).convert("RGB")
+            self._exibir(PILImage.new("RGB", (400, 300), (30, 30, 30)))
+            return
+        base, destaque = self._obter_camadas()
+        mascara = self.mask
         if self.zoom != 1.0:
-            nw = max(1, int(comp.width * self.zoom))
-            nh = max(1, int(comp.height * self.zoom))
-            comp = comp.resize((nw, nh), PILImage.NEAREST)
-        return comp
-
-    def _refresh_display(self):
-        comp = self._make_composite()
-        self._tk_img = ImageTk.PhotoImage(comp)
-        self.canvas.delete("all")
-        self.canvas.create_image(0, 0, anchor="nw", image=self._tk_img)
-        self.canvas.configure(scrollregion=(0, 0, comp.width, comp.height))
-        self.on_brush_info(f"{self.brush_size}px  zoom:{self.zoom:.1f}×")
-
-    def _canvas_to_image(self, cx, cy):
-        if self.orig is None:
-            return 0, 0
-        sx = self.canvas.canvasx(cx)
-        sy = self.canvas.canvasy(cy)
-        px = int(sx / self.zoom)
-        py = int(sy / self.zoom)
-        px = max(0, min(self.orig.width - 1, px))
-        py = max(0, min(self.orig.height - 1, py))
-        return px, py
-
-    def _paint_at(self, cx, cy):
-        if self.orig is None or self._draw is None:
-            return
-        px, py = self._canvas_to_image(cx, cy)
-        r = self.brush_size
-        color = 0 if self.erase_mode else 255
-        self._draw.ellipse([px - r, py - r, px + r, py + r], fill=color)
-        self._refresh_display()
-
-    def _on_mouse_down(self, event):
-        if self.orig is None:
-            return
-        self.erase_mode = False
-        self._mouse_down = True
-        self.push_undo()
-        self._paint_at(event.x, event.y)
-
-    def _on_mouse_down_erase(self, event):
-        if self.orig is None:
-            return
-        self.erase_mode = True
-        self._mouse_down = True
-        self.push_undo()
-        self._paint_at(event.x, event.y)
-
-    def _on_mouse_move(self, event):
-        if self._mouse_down:
-            self._paint_at(event.x, event.y)
-
-    def _on_mouse_up(self, event):
-        self._mouse_down = False
-
-    def _on_scroll(self, event):
-        if event.num == 4 or event.delta > 0:
-            self.zoom_in()
-        else:
-            self.zoom_out()
-
-    def zoom_in(self):
-        self.zoom = min(8.0, round(self.zoom * 1.25, 3))
-        self._refresh_display()
-
-    def zoom_out(self):
-        self.zoom = max(0.1, round(self.zoom / 1.25, 3))
-        self._refresh_display()
-
-    def zoom_reset(self):
-        self.zoom = 1.0
-        self._refresh_display()
-
-    def push_undo(self):
-        if self.mask is None:
-            return
-        self._undo_stack.append(self.mask.tobytes())
-        if len(self._undo_stack) > 50:
-            self._undo_stack.pop(0)
-
-    def undo(self):
-        if not self._undo_stack or self.mask is None:
-            self.on_status("Nada para desfazer")
-            return
-        data = self._undo_stack.pop()
-        self.mask = PILImage.frombytes("L", self.mask.size, data)
-        self._draw = ImageDraw.Draw(self.mask)
-        self._refresh_display()
-        self.on_status("Desfeito")
-
-    def clear_mask(self):
-        if self.orig is None:
-            return
-        self.push_undo()
-        self.mask = PILImage.new("L", self.orig.size, 0)
-        self._draw = ImageDraw.Draw(self.mask)
-        self._refresh_display()
-        self.on_status("Máscara limpa")
+            mascara = mascara.resize(base.size, PILImage.NEAREST)
+        self._exibir(PILImage.composite(destaque, base, mascara))
 
     def get_mask(self) -> Optional[PILImage.Image]:
         return self.mask.copy() if self.mask else None
@@ -612,7 +543,6 @@ class LogoPainterApp:
             "<Control-minus>",
             "<Control-0>",
         )
-        self._bind_keys()
         self.ativar_atalhos()
 
     def _build_ui(self):
@@ -642,9 +572,6 @@ class LogoPainterApp:
         )
         self._tree.pack(side="left", fill="y")
         self._tree.pack_propagate(False)
-
-    def _bind_keys(self):
-        pass
 
     def ativar_atalhos(self):
         if self._hotkeys_ativos:
@@ -688,16 +615,10 @@ class LogoPainterApp:
         self._set_status("Modo: Apagar")
 
     def brush_smaller(self):
-        self._canvas_widget.brush_size = max(
-            2, self._canvas_widget.brush_size - 5)
-        self._side.brush_lbl.set(
-            f"{self._canvas_widget.brush_size}px  zoom:{self._canvas_widget.zoom:.1f}×")
+        self._canvas_widget.brush_smaller()
 
     def brush_bigger(self):
-        self._canvas_widget.brush_size = min(
-            200, self._canvas_widget.brush_size + 10)
-        self._side.brush_lbl.set(
-            f"{self._canvas_widget.brush_size}px  zoom:{self._canvas_widget.zoom:.1f}×")
+        self._canvas_widget.brush_bigger()
 
     def zoom_in(self):
         self._canvas_widget.zoom_in()

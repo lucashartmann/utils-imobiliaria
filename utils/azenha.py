@@ -15,7 +15,6 @@ def _url_original(url_imagem: str) -> str | None:
     if not match:
         return None
 
-    # "=s0" pede a imagem no tamanho original ao CDN do Google
     return f"{match.group(0)}=s0"
 
 
@@ -34,7 +33,6 @@ def extrair_imagens_azenha(html: str, base_url: str) -> list[str]:
 
     soup = BeautifulSoup(html, "html.parser")
 
-    # Galeria principal do imóvel (evita fotos de imóveis relacionados)
     galeria = soup.select_one(".lh-photos")
     if galeria:
         for img in galeria.find_all("img"):

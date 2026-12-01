@@ -1,10 +1,3 @@
-"""'Automático' tab: listing link in, photos without logos out.
-
-Pipeline (worker thread): download the listing photos, detect the logos by
-comparing the photos with each other, erase them with LaMa and save the
-results under Destino/<pasta>.
-"""
-
 from __future__ import annotations
 
 import os
@@ -28,7 +21,6 @@ def _ordem_natural(caminho: str):
 
 
 def nome_da_pasta_para(url: str) -> str:
-    """Builds a short, filesystem-safe folder name out of a listing URL."""
     partes = urlparse(url)
     site = partes.netloc.lower().removeprefix("www.").split(".")[0]
     segmentos = [s for s in partes.path.split("/") if s]
@@ -53,10 +45,9 @@ class AbaAutomatico(ttk.Frame):
 
         self._ocupado = False
         self._cancelar = threading.Event()
-        self._removedor = None
-        self._itens: dict[str, str] = {}  # source path -> tree item
-        self._saidas: dict[str, str] = {}  # source path -> result path
-        self._mascaras: dict = {}  # source path -> mask (numpy) or None
+        self._itens: dict[str, str] = {}
+        self._saidas: dict[str, str] = {}
+        self._mascaras: dict = {}
         self._miniaturas: dict[str, ImageTk.PhotoImage] = {}
         self._previas: list[ImageTk.PhotoImage] = []
         self._pasta_destino: Optional[str] = None
@@ -66,7 +57,6 @@ class AbaAutomatico(ttk.Frame):
         self.tema.ao_mudar(self._ao_mudar_tema)
         self._ao_mudar_tema()
 
-    # --------------------------------------------------------------------- UI
     def _montar(self):
         estilo = ttk.Style(self)
         estilo.configure("Auto.Treeview", rowheight=58)
@@ -178,7 +168,6 @@ class AbaAutomatico(ttk.Frame):
         self.arvore.tag_configure("erro", foreground=c["erro"])
         self._desenhar_previa()
 
-    # ----------------------------------------------------------------- start
     def _iniciar_por_link(self):
         if self._ocupado:
             return
@@ -244,7 +233,6 @@ class AbaAutomatico(ttk.Frame):
             pasta = self.app.destino_path
         os.startfile(pasta)
 
-    # ---------------------------------------------------------------- worker
     def _ui(self, funcao, *args):
         self.root.after(0, lambda: funcao(*args))
 
@@ -273,7 +261,7 @@ class AbaAutomatico(ttk.Frame):
                 self.app.extracao(url, pasta=nome, ao_terminar=terminou.set)
                 while not terminou.wait(0.2):
                     if self._cancelar.is_set():
-                        break  # the download itself cannot be interrupted
+                        break
 
             if self._cancelar.is_set():
                 resumo = "Cancelado."
@@ -323,11 +311,7 @@ class AbaAutomatico(ttk.Frame):
             if com_logo:
                 self._definir_status("Etapa 3 de 3 — carregando o modelo de remoção…")
                 self._ui(lambda: (self.progresso.configure(mode="indeterminate"), self.progresso.start(12)))
-                from utils.removedor_logo import RemovedorLogo
-
-                if self._removedor is None:
-                    self._removedor = RemovedorLogo()
-                removedor = self._removedor
+                removedor = self.app.obter_removedor()
                 removedor.carregar()
 
             from utils.removedor_logo import extensao_de_saida, salvar_imagem
@@ -385,10 +369,10 @@ class AbaAutomatico(ttk.Frame):
         finally:
             self._ui(self._finalizar, resumo)
 
-    # ------------------------------------------------------- UI from worker
     def _miniatura(self, caminho: str) -> Optional[ImageTk.PhotoImage]:
         try:
             with Image.open(caminho) as img:
+                img.draft("RGB", (72, 50))
                 img = img.convert("RGB")
                 img.thumbnail((72, 50))
                 return ImageTk.PhotoImage(img)
@@ -437,7 +421,6 @@ class AbaAutomatico(ttk.Frame):
         except Exception:
             pass
 
-    # --------------------------------------------------------------- preview
     def _agendar_redesenho(self):
         if self._redesenho is not None:
             self.after_cancel(self._redesenho)
@@ -447,10 +430,7 @@ class AbaAutomatico(ttk.Frame):
         selecao = self.arvore.selection()
         if not selecao:
             return None
-        for foto, item in self._itens.items():
-            if item == selecao[0]:
-                return foto
-        return None
+        return next((foto for foto, item in self._itens.items() if item == selecao[0]), None)
 
     def _desenhar_previa(self):
         self._redesenho = None
@@ -511,9 +491,12 @@ class AbaAutomatico(ttk.Frame):
             return None
         try:
             with Image.open(caminho) as img:
-                img = img.convert("RGB")
                 mascara = self._mascaras.get(foto_da_mascara) if foto_da_mascara else None
-                if mascara is not None and self.ver_mascara.get():
+                destacar = mascara is not None and self.ver_mascara.get()
+                if not destacar:
+                    img.draft("RGB", (largura, altura))
+                img = img.convert("RGB")
+                if destacar:
                     marca = Image.fromarray(mascara).convert("L")
                     if marca.size == img.size:
                         vermelho = Image.new("RGB", img.size, (235, 40, 40))

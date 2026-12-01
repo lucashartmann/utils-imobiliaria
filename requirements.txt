@@ -3,7 +3,6 @@ beautifulsoup4
 selenium
 webdriver-manager
 pillow
-# ollama
 --extra-index-url https://download.pytorch.org/whl/cu128
 torch
 torchvision

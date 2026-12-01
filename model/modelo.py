@@ -1,8 +1,8 @@
-import math
 import re
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
+import numpy as np
 import ollama
 
 
@@ -13,6 +13,7 @@ class Modelo:
         self.embedding_model = "nomic-embed-text"
         self.ultima_metrica = {}
         self.ultimo_contexto_stats = {}
+        self._info_cache = {}
 
     def set_modelo(self, modelo):
         self.modelo = modelo
@@ -70,14 +71,18 @@ class Modelo:
         return 2 if tamanho_b <= 3.0 else 1
 
     def _show_model_info(self):
+        if not self.modelo:
+            return {}
+        if self.modelo in self._info_cache:
+            return self._info_cache[self.modelo]
         try:
-            if not self.modelo:
-                return {}
             info = ollama.show(self.modelo)
-            return info if isinstance(info, dict) else {}
+            info = info if isinstance(info, dict) else {}
         except Exception as e:
             print(f"ERRO! Modelo._show_model_info {e}")
             return {}
+        self._info_cache[self.modelo] = info
+        return info
 
     @staticmethod
     def estimar_tokens(texto: str) -> int:
@@ -164,26 +169,41 @@ class Modelo:
 
         return chunks
 
-    def gerar_embedding(self, texto: str, embedding_model: Optional[str] = None) -> Optional[List[float]]:
+    def _candidatos_embedding(self, embedding_model: Optional[str]) -> List[str]:
         model_name = embedding_model or self.embedding_model
-        candidatos = [model_name]
-        if model_name != self.embedding_model:
-            candidatos.append(self.embedding_model)
+        return list(dict.fromkeys([model_name, self.embedding_model]))
 
-        for nome_modelo in candidatos:
+    def gerar_embeddings(self, textos: List[str], embedding_model: Optional[str] = None) -> List[Optional[List[float]]]:
+        if not textos:
+            return []
+        for nome_modelo in self._candidatos_embedding(embedding_model):
+            try:
+                resposta = ollama.embed(model=nome_modelo, input=textos)
+                embeddings = resposta.get("embeddings", []) if isinstance(
+                    resposta, dict) else getattr(resposta, "embeddings", [])
+                if len(embeddings) == len(textos):
+                    return [list(e) for e in embeddings]
+            except Exception:
+                pass
+        return [self.gerar_embedding(t, embedding_model) for t in textos]
+
+    def gerar_embedding(self, texto: str, embedding_model: Optional[str] = None) -> Optional[List[float]]:
+        for nome_modelo in self._candidatos_embedding(embedding_model):
             try:
                 resposta = ollama.embed(model=nome_modelo, input=texto)
                 embeddings = resposta.get("embeddings", []) if isinstance(
-                    resposta, dict) else []
-                if embeddings and isinstance(embeddings[0], list):
-                    return embeddings[0]
+                    resposta, dict) else getattr(resposta, "embeddings", [])
+                if embeddings:
+                    return list(embeddings[0])
             except Exception:
                 pass
 
             try:
                 resposta = ollama.embeddings(model=nome_modelo, prompt=texto)
-                if isinstance(resposta, dict) and isinstance(resposta.get("embedding"), list):
-                    return resposta["embedding"]
+                embedding = resposta.get("embedding") if isinstance(
+                    resposta, dict) else getattr(resposta, "embedding", None)
+                if embedding:
+                    return list(embedding)
             except Exception:
                 pass
 
@@ -193,13 +213,12 @@ class Modelo:
     def _similaridade_cosseno(v1: List[float], v2: List[float]) -> float:
         if not v1 or not v2 or len(v1) != len(v2):
             return -1.0
-
-        produto = sum(a * b for a, b in zip(v1, v2))
-        norma_1 = math.sqrt(sum(a * a for a in v1))
-        norma_2 = math.sqrt(sum(b * b for b in v2))
-        if norma_1 == 0 or norma_2 == 0:
+        a = np.asarray(v1, dtype=np.float64)
+        b = np.asarray(v2, dtype=np.float64)
+        normas = float(np.linalg.norm(a) * np.linalg.norm(b))
+        if normas == 0:
             return -1.0
-        return produto / (norma_1 * norma_2)
+        return float(a @ b) / normas
 
     def _ler_arquivo_texto(self, caminho: str) -> Optional[str]:
         try:
@@ -226,12 +245,9 @@ class Modelo:
         limite_modelo = self.obter_limite_contexto()
         orcamento_prompt = max(512, limite_modelo - margem_resposta_tokens)
 
-        blocos = []
-        for caminho in caminhos:
-            conteudo = self._ler_arquivo_texto(caminho)
-            if not conteudo:
-                continue
-            blocos.append(f"Arquivo: {caminho}\n```\n{conteudo}\n```")
+        conteudos = [(c, self._ler_arquivo_texto(c)) for c in caminhos]
+        conteudos = [(c, t) for c, t in conteudos if t]
+        blocos = [f"Arquivo: {c}\n```\n{t}\n```" for c, t in conteudos]
 
         if not blocos:
             self.ultimo_contexto_stats = {
@@ -254,10 +270,7 @@ class Modelo:
             return contexto_completo, "arquivo_inteiro", tokens_prompt, limite_modelo
 
         chunks_metadados = []
-        for caminho in caminhos:
-            conteudo = self._ler_arquivo_texto(caminho)
-            if not conteudo:
-                continue
+        for caminho, conteudo in conteudos:
             chunks = self._dividir_em_chunks_tokens(
                 conteudo, chunk_size=chunk_size, overlap=overlap)
             for idx, chunk in enumerate(chunks, 1):
@@ -279,14 +292,11 @@ class Modelo:
         if not emb_pergunta:
             selecionados = chunks_metadados[:top_k]
         else:
-            pontuados = []
-            for item in chunks_metadados:
-                emb_chunk = self.gerar_embedding(item["texto"])
-                if emb_chunk:
-                    score = self._similaridade_cosseno(emb_pergunta, emb_chunk)
-                else:
-                    score = -1.0
-                pontuados.append((score, item))
+            embs = self.gerar_embeddings([item["texto"] for item in chunks_metadados])
+            pontuados = [
+                (self._similaridade_cosseno(emb_pergunta, emb) if emb else -1.0, item)
+                for emb, item in zip(embs, chunks_metadados)
+            ]
 
             pontuados.sort(key=lambda x: x[0], reverse=True)
             selecionados = [item for _, item in pontuados[:top_k]]
@@ -306,8 +316,9 @@ class Modelo:
             acumulado_tokens += custo
 
         if not contexto_chunks:
+            item = selecionados[0]
             contexto_chunks.append(
-                f"Arquivo: {selecionados[0]['arquivo']}\nChunk: {selecionados[0]['idx']}\n```\n{selecionados[0]['texto']}\n```"
+                f"Arquivo: {item['arquivo']}\nChunk: {item['idx']}\n```\n{item['texto']}\n```"
             )
 
         self.ultimo_contexto_stats = {
@@ -320,26 +331,16 @@ class Modelo:
 
     def enviar_mensagem(self, mensagem, imagens=None):
         try:
-            acumulado = ""
+            partes_resposta = []
             ultima_parte = None
-            if not imagens:
-                resposta = ollama.chat(
-                    model=self.modelo,
-                    messages=[{'role': 'user', 'content': f'{mensagem}'}],
-                    stream=True,
-                )
-            else:
-                imagens = imagens if isinstance(
-                    imagens, list) else [imagens]
-                
-                print(f"Enviando mensagem com {len(imagens)} imagens para o modelo {self.modelo}...")
-                print(imagens)
-                resposta = ollama.chat(
-                    model=self.modelo,
-                    messages=[
-                        {'role': 'user', 'content': f'{mensagem}', 'images': imagens}],
-                    stream=True,
-                )
+            mensagem_usuario = {'role': 'user', 'content': f'{mensagem}'}
+            if imagens:
+                mensagem_usuario['images'] = imagens if isinstance(imagens, list) else [imagens]
+            resposta = ollama.chat(
+                model=self.modelo,
+                messages=[mensagem_usuario],
+                stream=True,
+            )
 
             for parte in resposta:
                 ultima_parte = parte
@@ -355,11 +356,11 @@ class Modelo:
                         conteudo = getattr(message_obj, "content", "") or ""
 
                 if conteudo:
-                    acumulado += conteudo
+                    partes_resposta.append(conteudo)
 
             self.ultima_metrica = self._extrair_metricas_ollama(ultima_parte)
 
-            return acumulado
+            return "".join(partes_resposta)
         except Exception as e:
             print(f"ERRO! Modelo.enviar_mensagem {e}")
             self.ultima_metrica = {}
@@ -378,19 +379,11 @@ class Modelo:
             "total_duration",
         ]
 
-        metricas = {}
         if isinstance(parte, dict):
-            for campo in campos:
-                valor = parte.get(campo)
-                if valor is not None:
-                    metricas[campo] = valor
-            return metricas
-
-        for campo in campos:
-            valor = getattr(parte, campo, None)
-            if valor is not None:
-                metricas[campo] = valor
-        return metricas
+            valores = {campo: parte.get(campo) for campo in campos}
+        else:
+            valores = {campo: getattr(parte, campo, None) for campo in campos}
+        return {campo: valor for campo, valor in valores.items() if valor is not None}
 
     def enviar_mensagem_sync(self, mensagem, caminho_image=None):
         return self.enviar_mensagem(mensagem, caminho_image)

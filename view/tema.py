@@ -1,5 +1,3 @@
-"""Light/dark theme for the whole app (ttk styles + classic tk widgets)."""
-
 from __future__ import annotations
 
 import json
@@ -47,8 +45,6 @@ PALETAS = {
     },
 }
 
-# every colour the theme may have painted; anything else on a widget was set
-# on purpose by its screen (e.g. the mask editor) and is left alone
 _CORES_DO_TEMA = {v for paleta in PALETAS.values() for v in paleta.values()}
 
 
@@ -65,7 +61,6 @@ class Tema:
             pass
         self._configurar_fontes()
 
-    # ------------------------------------------------------------------ state
     @property
     def cores(self) -> dict[str, str]:
         return PALETAS[self.modo]
@@ -75,7 +70,6 @@ class Tema:
         return self.modo == "escuro"
 
     def ao_mudar(self, ouvinte: Callable[[], None]) -> None:
-        """Registers a callback for screens that paint things themselves."""
         self._ouvintes.append(ouvinte)
 
     def alternar(self) -> None:
@@ -107,7 +101,6 @@ class Tema:
         except Exception:
             pass
 
-    # ------------------------------------------------------------------ fonts
     def _configurar_fontes(self) -> None:
         familias = set(tkfont.families(self.root))
         familia = next(
@@ -121,7 +114,6 @@ class Tema:
             except tk.TclError:
                 pass
 
-    # ------------------------------------------------------------------ apply
     def aplicar(self) -> None:
         self._aplicar_ttk()
         self.aplicar_em(self.root)
@@ -357,8 +349,6 @@ class Tema:
         e.configure("TSeparator", background=c["borda"])
 
     def aplicar_em(self, widget: tk.Misc) -> None:
-        """Recolours classic tk widgets, recursively, wherever they still use
-        default (or previously themed) colours."""
         c = self.cores
         classe = widget.winfo_class()
 
@@ -433,7 +423,6 @@ class Tema:
                     pass
 
     def _barra_de_titulo(self) -> None:
-        """Dark/light native title bar on Windows 10/11."""
         if sys.platform != "win32":
             return
         try:
@@ -442,7 +431,7 @@ class Tema:
             self.root.update_idletasks()
             hwnd = ctypes.windll.user32.GetParent(self.root.winfo_id())
             valor = ctypes.c_int(1 if self.escuro else 0)
-            for atributo in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (new, old)
+            for atributo in (20, 19):
                 if (
                     ctypes.windll.dwmapi.DwmSetWindowAttribute(
                         hwnd, atributo, ctypes.byref(valor), ctypes.sizeof(valor)

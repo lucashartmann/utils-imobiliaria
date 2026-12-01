@@ -1,43 +1,68 @@
-import os
-from urllib.parse import parse_qs, unquote, urljoin, urlparse
-from html import unescape
-
-# try:
-#     from view.anuncio import AnuncioApp
-#     from view.pintarImagem import LogoPainterApp
-# except ImportError:
-#     from anuncio import AnuncioApp
-#     from pintarImagem import LogoPainterApp
-from utils.azenha import extrair_imagens_azenha
-from utils.chavesnamao import extrair_imagens_chavesnamao
-from utils.multiimob import extrair_imagens_multiimob, obter_html_renderizado_urban
-from utils.zapimoveis import (
-    extrair_imagens_zapimoveis,
-    obter_html_renderizado_zapimoveis,
-)
-from utils.selecionar_arquivos import selecionar_arquivos
-import re
 import json
-import requests
-from bs4 import BeautifulSoup
-import subprocess
-from tkinter import messagebox
+import os
+import re
 import shutil
 import threading
 import tkinter as tk
-from tkinter import ttk
-from PIL import Image, ImageDraw, ImageTk
-import tkinter as tk
-from tkinter import ttk, messagebox
-from pathlib import Path
-from typing import Optional
 import tkinter.font as tkfont
-from playwright.sync_api import sync_playwright
+from concurrent.futures import ThreadPoolExecutor
+from html import unescape
+from pathlib import Path
+from tkinter import messagebox, ttk
+from typing import Optional
+from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
+import requests
+from bs4 import BeautifulSoup
+from PIL import Image, ImageDraw, ImageTk
+
+from utils.azenha import extrair_imagens_azenha
+from utils.chavesnamao import extrair_imagens_chavesnamao
+from utils.multiimob import extrair_imagens_multiimob
+from utils.navegador import USER_AGENT, obter_html_renderizado
+from utils.selecionar_arquivos import selecionar_arquivos
+from utils.zapimoveis import extrair_imagens_zapimoveis
 from view.automatico import AbaAutomatico
 from view.tema import Tema, caminho_config
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".tiff", ".tif")
+EXT_POR_TIPO = {"image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp"}
+ACCEPT_IMAGEM = "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+DOWNLOADS_SIMULTANEOS = 8
+
+_RE_EXT_IMAGEM = re.compile(r"\.(?:jpg|jpeg|png|webp)(?:\?|$)", re.IGNORECASE)
+
+
+def _resposta_imagem(resp, tipo):
+    return resp.ok and tipo.startswith("image/")
+
+
+def _resposta_200(resp, tipo):
+    return resp.status_code == 200
+
+
+def _resposta_tipo_conhecido(resp, tipo):
+    return resp.ok and tipo in EXT_POR_TIPO
+
+
+def _ext_pelo_tipo(url, tipo):
+    return EXT_POR_TIPO.get(tipo, ".jpg")
+
+
+def _ext_pela_url(url, tipo):
+    return os.path.splitext(url)[1] or ".jpg"
+
+
+def _sem_repetir(urls):
+    return list(dict.fromkeys(urls))
+
+
+def _absoluta(url_imagem: str, pagina_url: str) -> str:
+    if url_imagem.startswith("//"):
+        return "https:" + url_imagem
+    if url_imagem.startswith("/"):
+        return urljoin(pagina_url, url_imagem)
+    return url_imagem
 
 
 def extrair_imagens_auxiliadora(html: str, pagina_url: str):
@@ -49,62 +74,42 @@ def extrair_imagens_auxiliadora(html: str, pagina_url: str):
     def normalizar(url_imagem: str):
         if not url_imagem:
             return None
-
         url_imagem = unescape(url_imagem.strip().replace("\\/", "/")).rstrip("\\")
-
         if imovel_id and imovel_id not in url_imagem:
             return None
         if "/thumbnail/" in url_imagem.lower():
             return None
-
-        if url_imagem.startswith("//"):
-            url_imagem = "https:" + url_imagem
-        elif url_imagem.startswith("/"):
-            url_imagem = urljoin(pagina_url, url_imagem)
-
+        url_imagem = _absoluta(url_imagem, pagina_url)
         parsed = urlparse(url_imagem)
-        if parsed.path.endswith("/_next/image") or parsed.path.endswith(
-            "/_next/image/"
-        ):
+        if parsed.path.endswith(("/_next/image", "/_next/image/")):
             original = parse_qs(parsed.query).get("url", [None])[0]
             if original:
-                url_imagem = unquote(original)
-
-                if url_imagem.startswith("//"):
-                    url_imagem = "https:" + url_imagem
-                elif url_imagem.startswith("/"):
-                    url_imagem = urljoin(pagina_url, url_imagem)
-
+                url_imagem = _absoluta(unquote(original), pagina_url)
         return url_imagem
 
     def adicionar(url_imagem: str, largura_srcset: int = 0):
         url_imagem = normalizar(url_imagem)
         if not url_imagem:
             return
-
         caminho = urlparse(url_imagem).path
         if not caminho.lower().endswith(IMAGE_EXTENSIONS):
             return
-
         match_largura = re.search(r"/thumb/(\d+)/", caminho, flags=re.IGNORECASE)
         largura = int(match_largura.group(1)) if match_largura else largura_srcset
         chave = re.sub(r"/thumb/\d+/", "/thumb/", caminho, flags=re.IGNORECASE)
-
         atual = candidatos.get(chave)
         if atual is None or largura > atual[0]:
             candidatos[chave] = (largura, url_imagem)
 
     for img in soup.find_all("img"):
-        for attr in ["src", "data-src", "data-lazy", "data-original"]:
+        for attr in ("src", "data-src", "data-lazy", "data-original"):
             adicionar(img.get(attr))
-
         srcset = img.get("srcset")
         if srcset:
             for parte in srcset.split(","):
                 pedacos = parte.strip().split()
                 if not pedacos:
                     continue
-
                 largura = 0
                 if len(pedacos) > 1:
                     match_largura = re.fullmatch(r"(\d+)w", pedacos[1])
@@ -112,26 +117,13 @@ def extrair_imagens_auxiliadora(html: str, pagina_url: str):
                         largura = int(match_largura.group(1))
                 adicionar(pedacos[0], largura)
 
-    for match in re.findall(
+    for padrao in (
         r'https?://www\.auxiliadorapredial\.com\.br/_next/image\?url=[^"\'\\]+',
-        html,
-        flags=re.IGNORECASE,
-    ):
-        adicionar(match)
-
-    for match in re.findall(
         r'https?://img\.auxiliadorapredial\.com\.br/thumb/1920/[^"\'\\]+',
-        html,
-        flags=re.IGNORECASE,
-    ):
-        adicionar(match)
-
-    for match in re.findall(
         r'https?://gestor\.auxiliadorapredial\.com\.br/rest/image/[^"\'<>\s\\]+?\.(?:jpe?g|png|webp)(?:\?[^"\'<>\s\\]*)?',
-        html,
-        flags=re.IGNORECASE,
     ):
-        adicionar(match)
+        for match in re.findall(padrao, html, flags=re.IGNORECASE):
+            adicionar(match)
 
     return [url for _, url in candidatos.values()]
 
@@ -140,47 +132,293 @@ def extrair_imagens_lopes(html: str, pagina_url: str):
     imovel_match = re.search(r"/imovel/(REO\d+)/", pagina_url, flags=re.IGNORECASE)
     if not imovel_match:
         return []
-
-    imovel_id = imovel_match.group(1)
     padrao = re.compile(
         rf"https?://betaimages\.lopes\.com\.br/realestate/med/"
-        rf"{re.escape(imovel_id)}/[^\"'<>\s\\]+?\.(?:jpe?g|png|webp)"
+        rf"{re.escape(imovel_match.group(1))}/[^\"'<>\s\\]+?\.(?:jpe?g|png|webp)"
         rf"(?:\?[^\"'<>\s\\]*)?",
         flags=re.IGNORECASE,
     )
-
-    imagens = []
-    vistos = set()
-    for url_imagem in padrao.findall(html):
-        url_imagem = unescape(url_imagem).replace("\\/", "/")
-        if url_imagem not in vistos:
-            vistos.add(url_imagem)
-            imagens.append(url_imagem)
-
-    return imagens
+    return _sem_repetir(unescape(u).replace("\\/", "/") for u in padrao.findall(html))
 
 
 def extrair_imagens_connectlar(html: str, pagina_url: str):
     imovel_match = re.search(r"/imovel/(\d+)/", pagina_url)
     if not imovel_match:
         return []
-
-    imovel_id = imovel_match.group(1)
     html = html.replace("\\u002F", "/").replace("\\/", "/")
     padrao = re.compile(
-        rf"(https?://storage\.agil\.net/cdn/agil/\d+/property/{imovel_id}/)"
+        rf"(https?://storage\.agil\.net/cdn/agil/\d+/property/{imovel_match.group(1)}/)"
         rf"[a-z]+/([0-9a-f]+\.(?:jpe?g|png|webp))",
         flags=re.IGNORECASE,
     )
+    imagens = {}
+    for base, arquivo in padrao.findall(html):
+        imagens.setdefault(arquivo, f"{base}big/{arquivo}")
+    return list(imagens.values())
+
+
+def extrair_imagens_vivareal(html: str, url: str):
+    padrao = r"https?:\\?/\\?/resizedimgs\.vivareal\.com" r'\\?/img/vr-listing/[^"\'<>\s]+'
+    imagens_por_hash = {}
+
+    for src in re.findall(padrao, html, re.IGNORECASE):
+        src = unquote(
+            src.replace("\\/", "/").replace("\\u0026", "&").replace("&amp;", "&")
+        ).rstrip("\\\"'")
+        if not _RE_EXT_IMAGEM.search(src):
+            continue
+        match = re.search(r"/img/vr-listing/([a-f0-9]{32})/", src, re.IGNORECASE)
+        if match:
+            imagens_por_hash.setdefault(match.group(1), {})[src] = None
 
     imagens = []
-    vistos = set()
-    for base, arquivo in padrao.findall(html):
-        if arquivo not in vistos:
-            vistos.add(arquivo)
-            imagens.append(f"{base}big/{arquivo}")
+    for urls in imagens_por_hash.values():
+        melhor_url = None
+        melhor_area = -1
+        for src in urls:
+            match = re.search(r"dimension=(\d+)x(\d+)", src, re.IGNORECASE)
+            if match:
+                largura, altura = int(match.group(1)), int(match.group(2))
+                if largura <= 200 and altura <= 200:
+                    continue
+                if largura * altura > melhor_area:
+                    melhor_area = largura * altura
+                    melhor_url = src
+            elif melhor_url is None:
+                melhor_url = src
+        if melhor_url:
+            imagens.append(melhor_url)
 
     return imagens
+
+
+def extrair_imagens_creditoreal(html: str, url: str):
+    soup = BeautifulSoup(html, "html.parser")
+    imagens = []
+
+    def normalizar(src: str) -> str:
+        return _absoluta(src.strip().replace("\\/", "/"), url)
+
+    def valida(src: str) -> bool:
+        src_lower = src.lower()
+        if not any(ext in src_lower for ext in (".jpg", ".jpeg", ".png", ".webp")):
+            return False
+        if "storage.googleapis.com/snapproperty_imgs/creditoreal/" in src_lower:
+            return True
+        return any(k in src_lower for k in ("imovel", "galeria", "foto"))
+
+    def adicionar(src: str):
+        if not src:
+            return
+        src = normalizar(src)
+        if valida(src) and src not in imagens:
+            imagens.append(src)
+
+    def extrair_base(src: str):
+        nome = os.path.basename(src.split("?", 1)[0])
+        match = re.match(
+            r"^(?P<base>.+?)(?:_(?P<tamanho>\d+))?\.(?:jpe?g|png|webp)$",
+            nome,
+            flags=re.IGNORECASE,
+        )
+        if not match:
+            return nome, 0
+        return match.group("base"), int(match.group("tamanho") or 0)
+
+    script = soup.find("script", id="__NEXT_DATA__")
+    if script and script.string:
+        try:
+            dados = json.loads(script.string)
+            imgs = (
+                dados.get("props", {})
+                .get("pageProps", {})
+                .get("imovel", {})
+                .get("images", [])
+            )
+            urls = []
+            for item in imgs:
+                if isinstance(item, dict):
+                    urls.extend(normalizar(item[k]) for k in ("src", "url", "imageUrl") if item.get(k))
+                elif isinstance(item, str):
+                    urls.append(normalizar(item))
+
+            melhores = {}
+            for u in urls:
+                if valida(u):
+                    base, tamanho = extrair_base(u)
+                    atual = melhores.get(base)
+                    if atual is None or tamanho > atual[0]:
+                        melhores[base] = (tamanho, u)
+            if melhores:
+                return [v[1] for v in melhores.values()]
+        except Exception:
+            pass
+
+    for img in soup.select('[aria-label="Zoom na imagem"] img'):
+        adicionar(img.get("src"))
+        adicionar(img.get("data-src"))
+
+    for img in soup.find_all("img"):
+        for attr in ("src", "data-src", "data-lazy", "data-original"):
+            adicionar(img.get(attr))
+        if img.get("srcset"):
+            for parte in img.get("srcset").split(","):
+                adicionar(parte.strip().split(" ")[0])
+
+    if len(imagens) < 3:
+        padrao = r'https?://storage\.googleapis\.com/snapproperty_imgs/creditoreal/[^"\s>]+?\.(?:jpe?g|png|webp)(?:\?[^"\s>]*)?'
+        imagens.extend(re.findall(padrao, html, flags=re.IGNORECASE))
+
+    return imagens
+
+
+def extrair_imagens_veronez(html: str, url: str):
+    if not re.search(r"/imovel/(\d+)/", url):
+        print("ID do imóvel não encontrado")
+        return []
+    return _sem_repetir(
+        re.findall(
+            r"https://www\.veronezimoveis\.com\.br/media/imoveis/[^\"'\s>]+?\.(?:jpe?g|png|webp)",
+            html,
+            flags=re.IGNORECASE,
+        )
+    )
+
+
+def extrair_imagens_guarida(html: str, url: str):
+    imovel_id_match = re.search(r"/(\d+)(?:\?|$)", url)
+    if not imovel_id_match:
+        print("ID do imóvel não encontrado")
+        return []
+    imovel_id = imovel_id_match.group(1)
+    imagens_brutas = re.findall(
+        rf"https:(?:\\/|/)(?:\\/|/)cdn\.imoview\.com\.br(?:\\/|/)guarida(?:\\/|/)Imoveis(?:\\/|/){imovel_id}(?:\\/|/)[^\"'\s]+?\.(?:jpe?g|png|webp)(?:\?[^\"'\s]*)?",
+        html,
+        flags=re.IGNORECASE,
+    )
+    return _sem_repetir(
+        img.replace("\\/", "/").replace("\\u0026", "&") for img in imagens_brutas
+    )
+
+
+def _foxter_url_alta_resolucao(img_url: str) -> str:
+    if img_url.startswith("http"):
+        if "/foxter/wm/" in img_url:
+            caminho = img_url.split("/foxter/wm/", 1)[1]
+            return f"https://blob.foxter.com.br/rest/image/outer/1920/1/foxter/wm/{caminho}"
+        return re.sub(r"/outer/\d+/", "/outer/1920/", img_url, count=1).replace(
+            "https://images.foxter.com.br", "https://blob.foxter.com.br"
+        )
+    return f"https://blob.foxter.com.br/rest/image/outer/1920/1/foxter/wm/{img_url.lstrip('/')}"
+
+
+def extrair_imagens_foxter(html: str, url: str):
+    try:
+        dados_next = json.loads(
+            re.search(
+                r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
+                html,
+            ).group(1)
+        )
+        produto = dados_next["props"]["pageProps"]["product"]
+        return [
+            _foxter_url_alta_resolucao(item["etag"])
+            for item in produto.get("images", {}).get("data", [])
+            if item.get("etag")
+        ]
+    except Exception:
+        brutas = _sem_repetir(re.findall(r"https://images\.foxter\.com\.br/[^\s\"']+\.jpg", html))
+        return [_foxter_url_alta_resolucao(u) for u in brutas]
+
+
+def obter_imagens_zimmer(url: str, headers: dict):
+    match = re.search(r"/(\d+)/", url)
+    if not match:
+        print("ID do imóvel não encontrado")
+        return []
+    api = f"https://imobiliariazimmer.com.br/Services/RealEstate/JSONP/List.aspx?mode=realty&nt=2&ri={match.group(1)}"
+    data = requests.get(api, headers=headers, timeout=30).text
+    return _sem_repetir(
+        re.findall(r"https://inetsoft\.imobiliariazimmer\.com\.br/Fotos/[^\"]+\.jpg", data)
+    )
+
+
+def obter_imagens_quintoandar(url: str):
+    id_match = re.search(r"/imovel/(\d+)/", url)
+    if not id_match:
+        print("ID do imóvel não encontrado")
+        return [], {}
+    imovel_id = id_match.group(1)
+    headers = {
+        "User-Agent": "Mozilla/5.0",
+        "Accept": ACCEPT_IMAGEM,
+        "Referer": f"https://www.quintoandar.com.br/imovel/{imovel_id}",
+        "Origin": "https://www.quintoandar.com.br",
+    }
+    data = requests.get(
+        f"https://www.quintoandar.com.br/property/{imovel_id}/photos?variant=0",
+        headers=headers,
+        timeout=30,
+    ).json()
+
+    imagens = []
+    for foto in data:
+        if not isinstance(foto, dict):
+            continue
+        url_img = foto.get("url") or foto.get("imageUrl") or foto.get("src")
+        if not url_img:
+            continue
+        if url_img.startswith("/"):
+            url_img = "https://www.quintoandar.com.br" + url_img
+        elif not url_img.startswith("http"):
+            url_img = "https://www.quintoandar.com.br/img/" + url_img
+        imagens.append(url_img)
+    return _sem_repetir(imagens), headers
+
+
+def obter_imagens_imovelweb(url: str, user_agent: str, headless: bool = False):
+    from playwright.sync_api import sync_playwright
+
+    with sync_playwright() as p:
+        context = p.chromium.launch_persistent_context(
+            user_data_dir="./perfil_navegador",
+            headless=headless,
+            user_agent=user_agent,
+            locale="pt-BR",
+            viewport={"width": 1920, "height": 1080},
+        )
+        page = context.new_page()
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=60000)
+            if "Just a moment" in page.title():
+                print("Aguardando Cloudflare...")
+                page.wait_for_function(
+                    "() => !document.title.includes('Just a moment')",
+                    timeout=120000,
+                )
+            page.wait_for_function(
+                "() => document.documentElement.innerHTML"
+                ".includes('imovelwebcdn.com/avisos')",
+                timeout=60000,
+            )
+            try:
+                page.wait_for_load_state("networkidle", timeout=15000)
+            except Exception:
+                pass
+            html = page.content()
+        finally:
+            context.close()
+
+    imagens = [
+        img.replace("\\/", "/").split("?")[0]
+        for img in re.findall(r'"resizeUrl1200x1200":"(https:(?:\\/\\/|//)[^"]+)"', html)
+    ]
+    if not imagens:
+        imagens = re.findall(
+            r'https://[^"\']*imovelwebcdn\.com/avisos/resize/[^"\']+?/1200x1200/[^"\'/]+?\.jpe?g',
+            html,
+        )
+    return _sem_repetir(imagens)
 
 
 def _criar_icone_pasta(size: int = 16):
@@ -218,9 +456,11 @@ class NavegadorArquivos(tk.Frame):
         self.titulo = titulo
         self.multisselecao = multisselecao
         self._icone_pasta = _criar_icone_pasta()
+        self._icone_arquivo = None
         self._thumb_tamanho = 72
         self._thumb_cache = {}
         self._file_nodes = {}
+        self._node_raiz = None
         self._drag_item = None
         self._drag_overlay = None
         self._style = ttk.Style(self)
@@ -256,11 +496,10 @@ class NavegadorArquivos(tk.Frame):
         self._scroll = ttk.Scrollbar(self, orient="vertical")
         self._scroll.pack(side="right", fill="y")
 
-        selectmode = "extended" if self.multisselecao else "browse"
         self.tree = ttk.Treeview(
             self,
             show="tree",
-            selectmode=selectmode,
+            selectmode="extended" if self.multisselecao else "browse",
             yscrollcommand=self._scroll.set,
             style="Browser.Treeview",
         )
@@ -268,7 +507,7 @@ class NavegadorArquivos(tk.Frame):
         self._scroll.config(command=self.tree.yview)
 
         self.tree.bind("<<TreeviewOpen>>", self._expandir_no)
-        self.tree.bind("<Double-1>", self._alternar_no)
+        self.tree.bind("<Double-1>", lambda e: self._abrir_item(self.tree.focus()))
         self.tree.bind("<Button-3>", self._abrir_menu_contexto)
         self.tree.bind("<ButtonPress-1>", self._iniciar_drag)
         self.tree.bind("<B1-Motion>", self._arrastar_item)
@@ -284,57 +523,59 @@ class NavegadorArquivos(tk.Frame):
 
     def recarregar(self):
         self.tree.delete(*self.tree.get_children())
-        self._thumb_cache.clear()
         self._file_nodes.clear()
+        self._node_raiz = None
         if not self.raiz.exists():
             return
 
-        nome_raiz = self.raiz.name or str(self.raiz)
         self._node_raiz = self.tree.insert(
             "",
             "end",
-            text=nome_raiz,
+            text=self.raiz.name or str(self.raiz),
             image=self._icone_pasta,
             open=True,
             values=(str(self.raiz), "dir"),
         )
         self._tree_adicionar_filhos(self._node_raiz, self.raiz)
-        self.tree.item(self._node_raiz, open=True)
 
     def _tree_adicionar_filhos(self, parent, pasta: Path):
         try:
-            filhos = sorted(
-                pasta.iterdir(), key=lambda p: (p.is_file(), p.name.lower())
-            )
+            with os.scandir(pasta) as it:
+                filhos = sorted(
+                    (e for e in it), key=lambda e: (not e.is_dir(), e.name.lower())
+                )
         except Exception:
             return
 
         for filho in filhos:
-            if filho.is_dir():
-                no = self.tree.insert(
-                    parent,
-                    "end",
-                    text=filho.name,
-                    image=self._icone_pasta,
-                    open=False,
-                    values=(str(filho), "dir"),
-                )
-                self.tree.insert(
-                    no, "end", text="...", values=(str(filho), "placeholder")
-                )
-            elif filho.is_file() and filho.suffix.lower() in self.extensoes:
-                thumb = self._carregar_miniatura(filho)
-                no = self.tree.insert(
-                    parent,
-                    "end",
-                    text=filho.name,
-                    image=thumb,
-                    values=(str(filho), "file"),
-                )
-                self._file_nodes[str(filho.resolve())] = no
+            caminho = os.path.join(pasta, filho.name)
+            try:
+                if filho.is_dir():
+                    no = self.tree.insert(
+                        parent,
+                        "end",
+                        text=filho.name,
+                        image=self._icone_pasta,
+                        open=False,
+                        values=(caminho, "dir"),
+                    )
+                    self.tree.insert(no, "end", text="...", values=(caminho, "placeholder"))
+                elif os.path.splitext(filho.name)[1].lower() in self.extensoes:
+                    no = self.tree.insert(
+                        parent,
+                        "end",
+                        text=filho.name,
+                        image=self._carregar_miniatura(caminho, filho.stat().st_mtime_ns),
+                        values=(caminho, "file"),
+                    )
+                    self._file_nodes[os.path.normcase(caminho)] = no
+            except OSError:
+                continue
 
     def _set_thumb_size(self, tamanho: int):
         self._thumb_tamanho = max(24, min(192, int(tamanho)))
+        self._thumb_cache.clear()
+        self._icone_arquivo = None
         self._style.configure("Browser.Treeview", rowheight=self._thumb_tamanho + 16)
         self.recarregar()
 
@@ -342,57 +583,35 @@ class NavegadorArquivos(tk.Frame):
         rowheight = max(18, int(round((self._thumb_tamanho + 16) * fator)))
         self._style.configure("Browser.Treeview", rowheight=rowheight)
 
-    def _carregar_miniatura(self, caminho: Path):
-        chave = (str(caminho.resolve()), self._thumb_tamanho)
+    def _carregar_miniatura(self, caminho: str, mtime: int):
+        chave = (caminho, mtime)
         thumb = self._thumb_cache.get(chave)
         if thumb is not None:
             return thumb
 
+        tamanho = (self._thumb_tamanho, self._thumb_tamanho)
         try:
-            imagem = Image.open(caminho)
-            imagem.thumbnail((self._thumb_tamanho, self._thumb_tamanho))
-            thumb = ImageTk.PhotoImage(imagem)
+            with Image.open(caminho) as imagem:
+                imagem.draft("RGB", tamanho)
+                imagem.thumbnail(tamanho)
+                thumb = ImageTk.PhotoImage(imagem)
         except Exception:
-            thumb = _criar_icone_arquivo(max(16, self._thumb_tamanho // 2))
+            if self._icone_arquivo is None:
+                self._icone_arquivo = _criar_icone_arquivo(max(16, self._thumb_tamanho // 2))
+            thumb = self._icone_arquivo
 
         self._thumb_cache[chave] = thumb
         return thumb
 
     def _expandir_no(self, event=None, no=None):
-        if no is None:
-            no = self.tree.focus()
-        if not no:
-            return
-        valores = self.tree.item(no, "values")
-        if not valores:
-            return
-        caminho, tipo = valores[0], valores[1] if len(valores) > 1 else ""
+        no = no or self.tree.focus()
+        caminho, tipo = self._item_caminho_tipo(no) if no else (None, None)
         if tipo != "dir":
             return
         filhos = self.tree.get_children(no)
-        if (
-            len(filhos) == 1
-            and self.tree.item(filhos[0], "values")
-            and self.tree.item(filhos[0], "values")[1] == "placeholder"
-        ):
+        if len(filhos) == 1 and self._item_caminho_tipo(filhos[0])[1] == "placeholder":
             self.tree.delete(filhos[0])
-            self._tree_adicionar_filhos(no, Path(caminho))
-
-    def _alternar_no(self, event=None):
-        no = self.tree.focus()
-        if not no:
-            return
-        valores = self.tree.item(no, "values")
-        if not valores:
-            return
-        caminho, tipo = valores[0], valores[1] if len(valores) > 1 else ""
-        if tipo == "dir":
-            aberto = bool(self.tree.item(no, "open"))
-            if aberto:
-                self.tree.item(no, open=False)
-            else:
-                self.tree.item(no, open=True)
-                self._expandir_no(no=no)
+            self._tree_adicionar_filhos(no, caminho)
 
     def _abrir_menu_contexto(self, event):
         item = self.tree.identify_row(event.y)
@@ -403,33 +622,29 @@ class NavegadorArquivos(tk.Frame):
         self.tree.focus(item)
 
         menu = tk.Menu(self, tearoff=0)
-        menu.add_command(label="Abrir", command=lambda i=item: self._abrir_item(i))
-        menu.add_command(label="Copiar", command=lambda i=item: self._copiar_item(i))
-        menu.add_command(label="Remover", command=lambda i=item: self._remover_item(i))
+        menu.add_command(label="Abrir", command=lambda: self._abrir_item(item))
+        menu.add_command(label="Copiar", command=lambda: self._copiar_item(item))
+        menu.add_command(label="Remover", command=lambda: self._remover_item(item))
         menu.add_separator()
-        menu.add_command(
-            label="Abrir no Explorer", command=lambda i=item: self._abrir_no_explorer(i)
-        )
+        menu.add_command(label="Abrir no Explorer", command=lambda: self._abrir_no_explorer(item))
         menu.tk_popup(event.x_root, event.y_root)
 
     def _item_caminho_tipo(self, item):
         valores = self.tree.item(item, "values")
         if not valores:
             return None, None
-        caminho = Path(valores[0])
-        tipo = valores[1] if len(valores) > 1 else ""
-        return caminho, tipo
+        return Path(valores[0]), valores[1] if len(valores) > 1 else ""
 
     def _abrir_item(self, item):
-        caminho, tipo = self._item_caminho_tipo(item)
-        if caminho is None:
+        if not item:
             return
+        caminho, tipo = self._item_caminho_tipo(item)
         if tipo == "dir":
             aberto = bool(self.tree.item(item, "open"))
             self.tree.item(item, open=not aberto)
             if not aberto:
                 self._expandir_no(no=item)
-        elif tipo == "file":
+        elif tipo == "file" and hasattr(self, "on_file_selected"):
             self.on_file_selected(caminho)
 
     def _copiar_item(self, item):
@@ -461,15 +676,10 @@ class NavegadorArquivos(tk.Frame):
         caminho, _ = self._item_caminho_tipo(item)
         if caminho is None:
             return
-        alvo = str(caminho if caminho.is_dir() else caminho.parent)
-        os.startfile(alvo)
+        os.startfile(str(caminho if caminho.is_dir() else caminho.parent))
 
     def _iniciar_drag(self, event):
-        item = self.tree.identify_row(event.y)
-        if not item:
-            self._drag_item = None
-            return
-        self._drag_item = item
+        self._drag_item = self.tree.identify_row(event.y) or None
 
     def _arrastar_item(self, event):
         if not self._drag_item:
@@ -482,15 +692,10 @@ class NavegadorArquivos(tk.Frame):
                 relief="solid",
                 bg="#fef7cc",
             )
-            self._drag_overlay.place(
-                x=event.x_root - self.winfo_rootx() + 12,
-                y=event.y_root - self.winfo_rooty() + 12,
-            )
-        else:
-            self._drag_overlay.place(
-                x=event.x_root - self.winfo_rootx() + 12,
-                y=event.y_root - self.winfo_rooty() + 12,
-            )
+        self._drag_overlay.place(
+            x=event.x_root - self.winfo_rootx() + 12,
+            y=event.y_root - self.winfo_rooty() + 12,
+        )
 
     def _soltar_item(self, event):
         if not self._drag_item:
@@ -508,44 +713,25 @@ class NavegadorArquivos(tk.Frame):
             return
 
         destino_caminho, destino_tipo = self._item_caminho_tipo(alvo)
-        origem_caminho, origem_tipo = self._item_caminho_tipo(origem)
-        if destino_caminho is None or origem_caminho is None:
+        origem_caminho, _ = self._item_caminho_tipo(origem)
+        if destino_caminho is None or origem_caminho is None or destino_tipo != "dir":
             return
-        if destino_tipo != "dir":
-            return
-        if (
-            destino_caminho in origem_caminho.parents
-            or destino_caminho == origem_caminho
-        ):
+        if destino_caminho in origem_caminho.parents or destino_caminho == origem_caminho:
             return
 
         try:
-            novo_destino = destino_caminho / origem_caminho.name
-            shutil.move(str(origem_caminho), str(novo_destino))
+            shutil.move(str(origem_caminho), str(destino_caminho / origem_caminho.name))
             self.recarregar()
         except Exception as e:
             messagebox.showerror("Erro", str(e))
 
     def caminhos_selecionados(self):
-        caminhos = []
-        vistos = set()
+        caminhos = {}
         for no in self.tree.selection():
-            valores = self.tree.item(no, "values")
-            if not valores:
-                continue
-            caminho = Path(valores[0])
-            tipo = valores[1] if len(valores) > 1 else ""
-            if tipo == "dir":
-                resolvido = str(caminho.resolve())
-                if resolvido not in vistos:
-                    vistos.add(resolvido)
-                    caminhos.append(caminho)
-            elif tipo == "file":
-                resolvido = str(caminho.resolve())
-                if resolvido not in vistos:
-                    vistos.add(resolvido)
-                    caminhos.append(caminho)
-        return caminhos
+            caminho, tipo = self._item_caminho_tipo(no)
+            if tipo in ("dir", "file"):
+                caminhos.setdefault(str(caminho.resolve()), caminho)
+        return list(caminhos.values())
 
     def caminho_selecionado(self) -> Optional[Path]:
         selecionados = self.caminhos_selecionados()
@@ -553,31 +739,35 @@ class NavegadorArquivos(tk.Frame):
 
     def selecionar_caminho(self, caminho: str):
         alvo = Path(caminho).resolve()
-        for item in self.tree.get_children(""):
-            encontrado = self._buscar_item(item, alvo)
-            if encontrado:
-                self.tree.selection_set(encontrado)
-                self.tree.see(encontrado)
-                self.tree.focus(encontrado)
-                return
+        encontrado = self._file_nodes.get(os.path.normcase(str(alvo))) or self._localizar(alvo)
+        if encontrado:
+            self.tree.selection_set(encontrado)
+            self.tree.see(encontrado)
+            self.tree.focus(encontrado)
 
-    def _buscar_item(self, item, alvo: Path):
-        valores = self.tree.item(item, "values")
-        if valores and Path(valores[0]).resolve() == alvo:
-            return item
-        self._expandir_no(no=item)
-        for filho in self.tree.get_children(item):
-            achado = self._buscar_item(filho, alvo)
-            if achado:
-                return achado
+    def _localizar(self, alvo: Path):
+        no = self._node_raiz
+        while no:
+            caminho, tipo = self._item_caminho_tipo(no)
+            caminho = caminho.resolve()
+            if caminho == alvo:
+                return no
+            if tipo != "dir" or caminho not in alvo.parents:
+                return None
+            self._expandir_no(no=no)
+            proximo = None
+            for filho in self.tree.get_children(no):
+                caminho_filho, _ = self._item_caminho_tipo(filho)
+                if caminho_filho is not None:
+                    caminho_filho = caminho_filho.resolve()
+                    if caminho_filho == alvo or caminho_filho in alvo.parents:
+                        proximo = filho
+                        break
+            no = proximo
         return None
 
 
 class App:
-
-    arquivos = [("Imagens", "*.png *.jpg *.jpeg *.gif *.bmp *.webp *.tiff")]
-
-    caminho_mascara_selecionada = ""
 
     def __init__(self, root):
 
@@ -585,17 +775,16 @@ class App:
         self.root.title("Removedor de Logos")
 
         self.home = os.getcwd()
+        self.caminho_mascara_selecionada = ""
 
         self.imagens_path = os.path.join(self.home, "Imagens")
-        os.makedirs(self.imagens_path, exist_ok=True)
-
         self.mascaras_path = os.path.join(self.home, "Mascaras")
-        os.makedirs(self.mascaras_path, exist_ok=True)
-
         self.destino_path = os.path.join(self.home, "Destino")
-        os.makedirs(self.destino_path, exist_ok=True)
+        for pasta in (self.imagens_path, self.mascaras_path, self.destino_path):
+            os.makedirs(pasta, exist_ok=True)
 
-        self.thumbnails = []
+        self._removedor = None
+        self._removedor_trava = threading.Lock()
         self._ui_zoom = 1.0
         self._base_scaling = float(self.root.tk.call("tk", "scaling"))
         self._fontes_base = self._registrar_fontes_base()
@@ -620,12 +809,8 @@ class App:
 
         topo = ttk.Frame(root, padding=(16, 12, 16, 6))
         topo.pack(fill="x")
-        ttk.Label(topo, text="Removedor de Logos", style="Titulo.TLabel").pack(
-            side="left"
-        )
-        self.botao_tema = ttk.Button(
-            topo, style="Tema.TButton", command=self._alternar_tema
-        )
+        ttk.Label(topo, text="Removedor de Logos", style="Titulo.TLabel").pack(side="left")
+        self.botao_tema = ttk.Button(topo, style="Tema.TButton", command=self._alternar_tema)
         self.botao_tema.pack(side="right")
 
         self.tabs = ttk.Notebook(root)
@@ -659,22 +844,15 @@ class App:
 
         botoes_header = ttk.Frame(header, style="Card.TFrame")
         botoes_header.grid(row=0, column=2, sticky="e", padx=(10, 0))
-        ttk.Button(
-            botoes_header,
-            text="Extrair",
-            style="Accent.TButton",
-            command=lambda: self.acao_botao("Extrair"),
-        ).pack(side="left")
-        ttk.Button(
-            botoes_header,
-            text="Remover Logo",
-            command=lambda: self.acao_botao("Remover Logo"),
-        ).pack(side="left", padx=(8, 0))
-        ttk.Button(
-            botoes_header,
-            text="Abrir Diretório",
-            command=lambda: self.acao_botao("Abrir Diretório"),
-        ).pack(side="left", padx=(8, 0))
+        for i, (texto, estilo) in enumerate(
+            (("Extrair", "Accent.TButton"), ("Remover Logo", "TButton"), ("Abrir Diretório", "TButton"))
+        ):
+            ttk.Button(
+                botoes_header,
+                text=texto,
+                style=estilo,
+                command=lambda t=texto: self.acao_botao(t),
+            ).pack(side="left", padx=(8 if i else 0, 0))
 
         ttk.Label(header, text="Nome da pasta", style="Card.TLabel").grid(
             row=1, column=0, sticky="w", padx=(0, 10), pady=(8, 0)
@@ -688,102 +866,47 @@ class App:
         conteudo = ttk.PanedWindow(self.tab_imagens, orient="horizontal")
         conteudo.pack(fill="both", expand=True, padx=12, pady=(0, 12))
 
-        self.frame_antes = ttk.LabelFrame(conteudo, text="Imagens", width=540, padding=8)
-        self.frame_mascaras = ttk.LabelFrame(conteudo, text="Máscaras", width=300, padding=8)
-        self.frame_depois = ttk.LabelFrame(conteudo, text="Destino", width=300, padding=8)
-
-        conteudo.add(self.frame_antes, weight=3)
-        conteudo.add(self.frame_mascaras, weight=1)
-        conteudo.add(self.frame_depois, weight=1)
-
-        self.browser_imagens = NavegadorArquivos(
-            self.frame_antes,
-            self.imagens_path,
-            titulo="",
-            multisselecao=True,
+        self.browser_imagens = self._criar_painel(
+            conteudo, "Imagens", 540, 3, self.imagens_path, True,
+            (("Escolher Imagens", None), ("Limpar Imagens", None), ("Atualizar", self.carregar_imagens)),
         )
-        self.browser_imagens.pack(fill="both", expand=True)
-        self.grid_imagens_antes = self.browser_imagens
-
-        botoes_antes = ttk.Frame(self.frame_antes)
-        botoes_antes.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(
-            botoes_antes,
-            text="Escolher Imagens",
-            command=lambda: self.acao_botao("Escolher Imagens", self.browser_imagens),
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
-            botoes_antes,
-            text="Limpar Imagens",
-            command=lambda: self.acao_botao("Limpar Imagens", self.browser_imagens),
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
-            botoes_antes,
-            text="Atualizar",
-            command=self.carregar_imagens,
-        ).pack(side="left", padx=(0, 6))
-
-        self.browser_mascaras = NavegadorArquivos(
-            self.frame_mascaras,
-            self.mascaras_path,
-            titulo="",
-            multisselecao=False,
+        self.browser_mascaras = self._criar_painel(
+            conteudo, "Máscaras", 300, 1, self.mascaras_path, False,
+            (("Escolher Imagens", None), ("Atualizar Máscaras", self.carregar_mascaras)),
         )
-        self.browser_mascaras.pack(fill="both", expand=True)
-        self.grid_mascaras = self.browser_mascaras
-        self.lista_mascaras = self.browser_mascaras
-
-        self.browser_mascaras.tree.bind(
-            "<<TreeviewSelect>>", self._atualizar_mascara_selecionada
+        self.browser_destino = self._criar_painel(
+            conteudo, "Destino", 300, 1, self.destino_path, True,
+            (("Escolher Imagens", None), ("Limpar Imagens", None), ("Atualizar", self.carregar_destino)),
         )
-
-        botoes_mascaras = ttk.Frame(self.frame_mascaras)
-        botoes_mascaras.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(
-            botoes_mascaras,
-            text="Escolher Imagens",
-            command=lambda: self.acao_botao("Escolher Imagens", self.browser_mascaras),
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
-            botoes_mascaras,
-            text="Atualizar Máscaras",
-            command=self.carregar_mascaras,
-        ).pack(side="left", padx=(0, 6))
-
-        self.browser_destino = NavegadorArquivos(
-            self.frame_depois,
-            self.destino_path,
-            titulo="",
-            multisselecao=True,
-        )
-        self.browser_destino.pack(fill="both", expand=True)
-        self.grid_imagens_depois = self.browser_destino
-
-        botoes_depois = ttk.Frame(self.frame_depois)
-        botoes_depois.pack(side="bottom", fill="x", pady=(8, 0))
-        ttk.Button(
-            botoes_depois,
-            text="Escolher Imagens",
-            command=lambda: self.acao_botao("Escolher Imagens", self.browser_destino),
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
-            botoes_depois,
-            text="Limpar Imagens",
-            command=lambda: self.acao_botao("Limpar Imagens", self.browser_destino),
-        ).pack(side="left", padx=(0, 6))
-        ttk.Button(
-            botoes_depois,
-            text="Atualizar",
-            command=self.carregar_destino,
-        ).pack(side="left", padx=(0, 6))
-
-        self.carregar_imagens()
-        self.carregar_mascaras()
-        self.carregar_destino()
+        self.browser_mascaras.tree.bind("<<TreeviewSelect>>", self._atualizar_mascara_selecionada)
 
         self.tema.aplicar()
         self._atualizar_botao_tema()
         self._ativar_zoom_global()
+
+    def _criar_painel(self, conteudo, titulo, largura, peso, raiz, multisselecao, botoes):
+        frame = ttk.LabelFrame(conteudo, text=titulo, width=largura, padding=8)
+        conteudo.add(frame, weight=peso)
+        browser = NavegadorArquivos(frame, raiz, titulo="", multisselecao=multisselecao)
+        browser.pack(fill="both", expand=True)
+
+        barra = ttk.Frame(frame)
+        barra.pack(side="bottom", fill="x", pady=(8, 0))
+        for texto, comando in botoes:
+            ttk.Button(
+                barra,
+                text=texto,
+                command=comando or (lambda t=texto: self.acao_botao(t, browser)),
+            ).pack(side="left", padx=(0, 6))
+        return browser
+
+    def obter_removedor(self):
+        with self._removedor_trava:
+            if self._removedor is None:
+                from utils.removedor_logo import RemovedorLogo
+
+                self._removedor = RemovedorLogo()
+            return self._removedor
 
     def _alternar_tema(self):
         self.tema.alternar()
@@ -804,7 +927,6 @@ class App:
         return self._aba_atual() is self.tab_mascara and self._mascara_app is not None
 
     def _aba_indisponivel(self, aba, nome, erro):
-        """Shows why a tab could not be loaded instead of failing silently."""
         if aba in self._abas_indisponiveis:
             return
         self._abas_indisponiveis.add(aba)
@@ -827,15 +949,6 @@ class App:
     def carregar_destino(self):
         self.browser_destino.recarregar()
 
-    def adicionar_imagem(self, frame, caminho):
-        if frame in (self.browser_imagens, self.grid_imagens_antes):
-            self.browser_imagens.recarregar()
-        elif frame in (self.browser_destino, self.grid_imagens_depois):
-            self.browser_destino.recarregar()
-        elif frame in (self.browser_mascaras, self.grid_mascaras, self.lista_mascaras):
-            self.browser_mascaras.recarregar()
-            self._atualizar_mascara_selecionada()
-
     def _registrar_fontes_base(self):
         fontes = {}
         for nome in (
@@ -855,14 +968,12 @@ class App:
 
     def _atualizar_estilo_ui(self):
         for fonte in self._fontes_base.values():
-            dados = fonte.actual()
-            tamanho_base = abs(int(dados.get("size", 10))) or 10
+            tamanho_base = abs(int(fonte.actual().get("size", 10))) or 10
             fonte.configure(size=max(7, int(round(tamanho_base * self._ui_zoom))))
 
         try:
             estilo = ttk.Style(self.root)
-            rowheight = max(18, int(round(22 * self._ui_zoom)))
-            estilo.configure("Treeview", rowheight=rowheight)
+            estilo.configure("Treeview", rowheight=max(18, int(round(22 * self._ui_zoom))))
             estilo.configure(
                 "Browser.Treeview",
                 rowheight=max(18, int(round((72 + 16) * self._ui_zoom))),
@@ -870,13 +981,8 @@ class App:
         except Exception:
             pass
 
-        for browser in (
-            getattr(self, "browser_imagens", None),
-            getattr(self, "browser_mascaras", None),
-            getattr(self, "browser_destino", None),
-        ):
-            if browser is not None:
-                browser.aplicar_zoom_interface(self._ui_zoom)
+        for browser in (self.browser_imagens, self.browser_mascaras, self.browser_destino):
+            browser.aplicar_zoom_interface(self._ui_zoom)
 
     def _aplicar_zoom_ui(self, fator: float):
         self._ui_zoom = max(0.75, min(1.75, round(fator, 3)))
@@ -904,13 +1010,8 @@ class App:
             self.root.bind_all(seq, self.diminuir_zoom_ui, add="+")
 
     def _desativar_zoom_global(self):
-        for seq in self.ZOOM_IN_SEQUENCES:
+        for seq in self.ZOOM_IN_SEQUENCES + self.ZOOM_OUT_SEQUENCES:
             self.root.unbind_all(seq)
-        for seq in self.ZOOM_OUT_SEQUENCES:
-            self.root.unbind_all(seq)
-
-    def selecionar_mascara(self, event):
-        self._atualizar_mascara_selecionada(event)
 
     def _atualizar_mascara_selecionada(self, event=None):
         selecionado = self.browser_mascaras.caminho_selecionado()
@@ -948,20 +1049,25 @@ class App:
             self._mascara_app.ativar_atalhos()
 
     def on_tab_changed(self, event):
-
         atual = self._aba_atual()
-
+        self._desativar_zoom_global()
         if atual is self.tab_anuncio:
-            self._desativar_zoom_global()
             self._carregar_tela_anuncio()
         elif atual is self.tab_mascara:
-            self._desativar_zoom_global()
             self._carregar_tela_mascara()
         else:
             if self._mascara_app is not None:
                 self._mascara_app.desativar_atalhos()
-            self._desativar_zoom_global()
             self._ativar_zoom_global()
+
+    def _pasta_e_recarga(self, container):
+        if container is self.browser_imagens:
+            return self.imagens_path, self.carregar_imagens
+        if container is self.browser_destino:
+            return self.destino_path, self.carregar_destino
+        if container is self.browser_mascaras:
+            return self.mascaras_path, self.carregar_mascaras
+        return None, None
 
     def acao_botao(self, acao, container=None):
 
@@ -971,1238 +1077,235 @@ class App:
                 self.carregar_mascaras()
 
             case "Abrir Diretório":
-
                 os.startfile(self.home)
 
             case "Escolher Imagens":
-
                 imagens = selecionar_arquivos()
-
-                if not imagens:
+                destino, recarregar = self._pasta_e_recarga(container)
+                if not imagens or destino is None:
                     return
-
-                if container == self.browser_imagens:
-                    destino = self.imagens_path
-
-                elif container == self.browser_destino:
-                    destino = self.destino_path
-
-                elif container == self.browser_mascaras:
-                    destino = self.mascaras_path
-
-                else:
-                    return
-
                 for imagem in imagens:
-
                     try:
-
-                        nome = os.path.basename(imagem)
-
-                        shutil.copy2(imagem, os.path.join(destino, nome))
-
-                        if container == self.browser_mascaras:
-                            self.carregar_mascaras()
-                        elif container == self.browser_destino:
-                            self.carregar_destino()
-                        else:
-                            self.carregar_imagens()
-
+                        shutil.copy2(imagem, os.path.join(destino, os.path.basename(imagem)))
                     except Exception as e:
-
                         messagebox.showerror("Erro", f"Erro ao copiar imagem: {e}")
+                recarregar()
 
             case "Limpar Imagens":
-
                 try:
-
-                    destino = ""
-
                     if not messagebox.askyesno(
                         "Confirmação", "Deseja realmente limpar as imagens?"
                     ):
                         return
-
-                    if container == self.browser_imagens:
-                        destino = self.imagens_path
-
-                    elif container == self.browser_destino:
-                        destino = self.destino_path
-
-                    else:
+                    if container is self.browser_mascaras:
                         return
-
+                    destino, recarregar = self._pasta_e_recarga(container)
+                    if destino is None:
+                        return
                     for raiz, _, arquivos in os.walk(destino):
                         for arquivo in arquivos:
                             caminho = os.path.join(raiz, arquivo)
                             if os.path.isfile(caminho):
                                 os.remove(caminho)
-
-                    if container == self.browser_imagens:
-                        self.carregar_imagens()
-                    else:
-                        self.carregar_destino()
-
+                    recarregar()
                 except Exception as e:
-
                     messagebox.showerror("Erro", str(e))
 
             case "Extrair":
-
                 link = self.input_link.get().strip()
-
                 try:
-
-                    threading.Thread(
-                        target=self.extracao, args=(link,), daemon=True
-                    ).start()
-
+                    self.extracao(link)
                     self.input_link.delete(0, "end")
-
                 except Exception as e:
-
                     messagebox.showerror("Erro", str(e))
 
             case "Remover Logo":
-
                 try:
-
                     self._atualizar_mascara_selecionada()
-
                     if not self.caminho_mascara_selecionada:
-
                         messagebox.showwarning("Aviso", "Selecione uma máscara")
-
                         return
-
-                    alvos = self.browser_imagens.caminhos_selecionados()
-                    if not alvos:
-                        alvos = [self.imagens_path]
-
-                    threading.Thread(
-                        target=self.pintagem,
-                        args=(self.caminho_mascara_selecionada, alvos),
-                        daemon=True,
-                    ).start()
-
+                    alvos = self.browser_imagens.caminhos_selecionados() or [self.imagens_path]
+                    self.pintagem(self.caminho_mascara_selecionada, alvos)
                 except Exception as e:
-
                     messagebox.showerror("Erro", str(e))
 
-    def extracao(self, url, pasta=None, ao_terminar=None):
-        """Downloads the listing photos into Imagens/<pasta>.
+    def _listar_imagens(self, url, html, headers):
+        padrao = {"headers": headers}
+        imagem_ok = {"headers": headers, "validar": _resposta_imagem}
+        com_referer = {**headers, "Referer": url, "Accept": ACCEPT_IMAGEM}
 
-        `pasta` overrides the folder name typed in the Imagens tab and
-        `ao_terminar` is called (from the worker thread) when it is over.
-        """
+        if "lopes.com.br" in url:
+            return extrair_imagens_lopes(html, url), {"headers": com_referer, "validar": _resposta_imagem}
+        if "connectlar.com.br" in url:
+            return extrair_imagens_connectlar(html, url), {**imagem_ok, "extensao": _ext_pela_url}
+        if "azenha.com.br" in url:
+            return extrair_imagens_azenha(html, url), {**imagem_ok, "timeout": 15, "extensao": _ext_pelo_tipo}
+        if "auxiliadorapredial" in url:
+            return extrair_imagens_auxiliadora(html, url), imagem_ok
+        if "vivareal" in url:
+            return extrair_imagens_vivareal(html, url), {
+                **padrao,
+                "validar": _resposta_tipo_conhecido,
+                "extensao": _ext_pelo_tipo,
+            }
+        if "creditoreal" in url:
+            return extrair_imagens_creditoreal(html, url), padrao
+        if "chavesnamao" in url:
+            return extrair_imagens_chavesnamao(html, url), padrao
+        if "multiimob.com.br" in url or "urban.imb.br" in url or "novovista.com.br" in url:
+            if "urban.imb.br" in url:
+                html = obter_html_renderizado(url) or html
+            return extrair_imagens_multiimob(html, url), padrao
+        if "zapimoveis" in url:
+            html = obter_html_renderizado(url) or html
+            return extrair_imagens_zapimoveis(html, url), {
+                "headers": {**com_referer, "Origin": "https://www.zapimoveis.com.br"},
+                "validar": _resposta_200,
+            }
+        if "imobiliariazimmer" in url:
+            return obter_imagens_zimmer(url, headers), padrao
+        if "veronezimoveis.com.br" in url:
+            return extrair_imagens_veronez(html, url), padrao
+        if "quintoandar.com.br" in url:
+            imagens, headers_qa = obter_imagens_quintoandar(url)
+            return imagens, {"headers": headers_qa, "validar": _resposta_200}
+        if "guarida.com.br" in url:
+            return extrair_imagens_guarida(html, url), {**padrao, "validar": _resposta_200}
+        if "imovelweb.com.br" in url or "wimoveis.com.br" in url:
+            user_agent = USER_AGENT.replace("Chrome/120.0", "Chrome/150.0.0.0")
+            return obter_imagens_imovelweb(url, user_agent), {
+                "headers": {"User-Agent": user_agent, "Referer": url},
+                "timeout": 15,
+                "validar": _resposta_200,
+            }
+        if "foxterciaimobiliaria.com.br" in url:
+            return extrair_imagens_foxter(html, url), {
+                "headers": {
+                    "User-Agent": headers["User-Agent"],
+                    "Referer": "https://www.foxterciaimobiliaria.com.br/",
+                },
+                "validar": _resposta_200,
+            }
+        return [], padrao
+
+    def _baixar_imagens(self, imagens, pasta, headers, timeout=10, validar=None, extensao=None):
+        self.root.after(0, self.resetar_progresso, len(imagens))
+        local = threading.local()
+
+        def baixar(indice, img_url):
+            sessao = getattr(local, "sessao", None)
+            if sessao is None:
+                sessao = local.sessao = requests.Session()
+            try:
+                print(f"Baixando: {img_url}")
+                resp = sessao.get(img_url, headers=headers, timeout=timeout)
+                tipo = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+                if validar is not None and not validar(resp, tipo):
+                    print(f"Erro ao baixar imagem: HTTP {resp.status_code} | {tipo} | {img_url}")
+                    return None
+                ext = extensao(img_url, tipo) if extensao else ".jpg"
+                caminho = os.path.join(pasta, f"img_{indice}{ext}")
+                with open(caminho, "wb") as f:
+                    f.write(resp.content)
+                self.root.after(0, self.avancar_progresso)
+                return caminho
+            except Exception as e:
+                print(f"Erro ao baixar {img_url}: {e}")
+                return None
+
+        with ThreadPoolExecutor(max_workers=DOWNLOADS_SIMULTANEOS) as executor:
+            salvos = [c for c in executor.map(baixar, range(len(imagens)), imagens) if c]
+
+        if salvos:
+            self.root.after(0, self.adicionar_imagem_na_ui, salvos[-1])
+
+    def extracao(self, url, pasta=None, ao_terminar=None):
 
         def tarefa():
-
-            self.root.after(0, lambda: self.resetar_progresso(0))
-
-            headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-            }
+            self.root.after(0, self.resetar_progresso, 0)
+            headers = {"User-Agent": USER_AGENT}
 
             try:
+                html = requests.get(url, headers=headers, timeout=30).text
 
-                response = requests.get(url, headers=headers)
-                html = response.text
-
-                soup = BeautifulSoup(html, "html.parser")
-
-                nome_pasta = getattr(self, "nome_pasta", None)
-                nome_pasta = nome_pasta.get().strip() if nome_pasta else ""
-                if pasta is not None:
-                    nome_pasta = pasta
-
-                if nome_pasta:
-                    imagens_path = os.path.join(self.imagens_path, nome_pasta)
-                else:
-                    imagens_path = self.imagens_path
-
+                nome_pasta = pasta if pasta is not None else self.nome_pasta.get().strip()
+                imagens_path = (
+                    os.path.join(self.imagens_path, nome_pasta) if nome_pasta else self.imagens_path
+                )
                 os.makedirs(imagens_path, exist_ok=True)
 
-                if "urban.imb.br" in url:
-                    html_renderizado = obter_html_renderizado_urban(url)
-
-                    if html_renderizado:
-                        html = html_renderizado
-                        soup = BeautifulSoup(html, "html.parser")
-
-                imagens = []
-
-                if "lopes.com.br" in url:
-                    imagens = extrair_imagens_lopes(html, url)
-
-                    print(f"Encontradas {len(imagens)} imagens na Lopes")
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    headers_lopes = {
-                        **headers,
-                        "Referer": url,
-                        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-                    }
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            self.root.after(
-                                0, lambda u=img_url: print(f"Baixando: {u}")
-                            )
-                            resp = requests.get(
-                                img_url, headers=headers_lopes, timeout=10
-                            )
-
-                            content_type = resp.headers.get("content-type", "")
-                            if not resp.ok or not content_type.startswith("image/"):
-                                print(
-                                    f"Erro ao baixar imagem: HTTP {resp.status_code} | "
-                                    f"{content_type} | {img_url}"
-                                )
-                                continue
-
-                            img_path = os.path.join(imagens_path, f"img_{i}.jpg")
-                            with open(img_path, "wb") as f:
-                                f.write(resp.content)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-                        except Exception as e:
-                            self.root.after(0, lambda err=e: print(f"Erro: {err}"))
-
-                elif "connectlar.com.br" in url:
-                    imagens = extrair_imagens_connectlar(html, url)
-
-                    print(f"Encontradas {len(imagens)} imagens na Connectlar")
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            self.root.after(
-                                0, lambda u=img_url: print(f"Baixando: {u}")
-                            )
-                            resp = requests.get(img_url, headers=headers, timeout=10)
-
-                            content_type = resp.headers.get("content-type", "")
-                            if not resp.ok or not content_type.startswith("image/"):
-                                print(
-                                    f"Erro ao baixar imagem: HTTP {resp.status_code} | "
-                                    f"{content_type} | {img_url}"
-                                )
-                                continue
-
-                            ext = os.path.splitext(img_url)[1] or ".jpg"
-                            img_path = os.path.join(imagens_path, f"img_{i}{ext}")
-                            with open(img_path, "wb") as f:
-                                f.write(resp.content)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-                        except Exception as e:
-                            self.root.after(0, lambda err=e: print(f"Erro: {err}"))
-
-                elif "azenha.com.br" in url:
-                    imagens = extrair_imagens_azenha(html, url)
-
-                    print(f"Encontradas {len(imagens)} imagens na Azenha")
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            self.root.after(
-                                0, lambda u=img_url: print(f"Baixando: {u}")
-                            )
-                            resp = requests.get(img_url, headers=headers, timeout=15)
-
-                            content_type = resp.headers.get("content-type", "")
-                            if not resp.ok or not content_type.startswith("image/"):
-                                print(
-                                    f"Erro ao baixar imagem: HTTP {resp.status_code} | "
-                                    f"{content_type} | {img_url}"
-                                )
-                                continue
-
-                            ext = {
-                                "image/png": ".png",
-                                "image/webp": ".webp",
-                            }.get(content_type.split(";")[0].strip(), ".jpg")
-                            img_path = os.path.join(imagens_path, f"img_{i}{ext}")
-                            with open(img_path, "wb") as f:
-                                f.write(resp.content)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-                        except Exception as e:
-                            self.root.after(0, lambda err=e: print(f"Erro: {err}"))
-
-                elif "auxiliadorapredial" in url:
-
-                    imagens = extrair_imagens_auxiliadora(html, url)
-
-                    total = len(imagens)
-
-                    print(f"Encontradas {total} imagens na Auxiliadora")
-
-                    self.root.after(0, lambda: self.resetar_progresso(total))
-
-                    for i, img_url in enumerate(imagens):
-
-                        try:
-
-                            self.root.after(
-                                0, lambda u=img_url: print(f"Baixando: {u}")
-                            )
-
-                            resp = requests.get(img_url, headers=headers, timeout=10)
-
-                            content_type = resp.headers.get("content-type", "")
-                            if not resp.ok or not content_type.startswith("image/"):
-                                print(
-                                    f"Erro ao baixar imagem: HTTP {resp.status_code} | {content_type} | {img_url}"
-                                )
-                                continue
-
-                            img_data = resp.content
-
-                            img_path = os.path.join(imagens_path, f"img_{i}.jpg")
-
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-
-                        except Exception as e:
-
-                            self.root.after(0, lambda err=e: print(f"Erro: {err}"))
-
-                elif "vivareal" in url:
-
-                    def extrair_imagens_vivareal(html, url):
-                        import re
-                        from urllib.parse import unquote
-
-                        # hash -> lista de URLs encontradas
-                        imagens_por_hash = {}
-
-                        padrao = (
-                            r"https?:\\?/\\?/resizedimgs\.vivareal\.com"
-                            r'\\?/img/vr-listing/[^"\'<>\s]+'
-                        )
-
-                        encontradas = re.findall(padrao, html, re.IGNORECASE)
-
-                        for src in encontradas:
-
-                            # Corrige URLs escapadas
-                            src = src.replace("\\/", "/")
-                            src = src.replace("\\u0026", "&")
-                            src = src.replace("&amp;", "&")
-                            src = unquote(src)
-
-                            # Remove caracteres extras
-                            src = src.rstrip("\\\"'")
-
-                            # Confirma que é imagem
-                            if not re.search(
-                                r"\.(?:jpg|jpeg|png|webp)(?:\?|$)", src, re.IGNORECASE
-                            ):
-                                continue
-
-                            # Pega o hash da imagem
-                            match = re.search(
-                                r"/img/vr-listing/([a-f0-9]{32})/", src, re.IGNORECASE
-                            )
-
-                            if not match:
-                                continue
-
-                            hash_imagem = match.group(1)
-
-                            # Cria lista para esse hash
-                            if hash_imagem not in imagens_por_hash:
-                                imagens_por_hash[hash_imagem] = []
-
-                            # Evita URL duplicada
-                            if src not in imagens_por_hash[hash_imagem]:
-                                imagens_por_hash[hash_imagem].append(src)
-
-                        imagens = []
-
-                        # Processa cada foto
-                        for hash_imagem, urls in imagens_por_hash.items():
-
-                            melhor_url = None
-                            melhor_area = -1
-
-                            for src in urls:
-
-                                # Procura dimension=WxH
-                                match = re.search(
-                                    r"dimension=(\d+)x(\d+)", src, re.IGNORECASE
-                                )
-
-                                if match:
-                                    largura = int(match.group(1))
-                                    altura = int(match.group(2))
-
-                                    area = largura * altura
-
-                                    # Ignora thumbnails muito pequenas
-                                    if largura <= 200 and altura <= 200:
-                                        continue
-
-                                    if area > melhor_area:
-                                        melhor_area = area
-                                        melhor_url = src
-
-                                else:
-                                    # Se não tiver dimension, ainda pode ser uma imagem válida
-                                    if melhor_url is None:
-                                        melhor_url = src
-
-                            # Se encontrou uma versão válida
-                            if melhor_url:
-                                imagens.append(melhor_url)
-
-                        return imagens
-
-                    imagens = extrair_imagens_vivareal(html, url)
-
-                    total = len(imagens)
-
-                    print(f"Encontradas {total} imagens na VivaReal")
-
-                    self.root.after(0, lambda: self.resetar_progresso(total))
-
-                    for i, img_url in enumerate(imagens):
-
-                        try:
-                            self.root.after(
-                                0, lambda u=img_url: print(f"Baixando: {u}")
-                            )
-
-                            resp = requests.get(img_url, headers=headers, timeout=10)
-
-                            content_type = (
-                                resp.headers.get("content-type", "")
-                                .split(";")[0]
-                                .lower()
-                            )
-
-                            extensoes = {
-                                "image/jpeg": ".jpg",
-                                "image/png": ".png",
-                                "image/webp": ".webp",
-                            }
-
-                            ext = extensoes.get(content_type)
-
-                            if not resp.ok or ext is None:
-                                print(
-                                    f"Erro ao baixar imagem: "
-                                    f"HTTP {resp.status_code} | "
-                                    f"{content_type} | "
-                                    f"{img_url}"
-                                )
-                                continue
-
-                            img_data = resp.content
-
-                            img_path = os.path.join(imagens_path, f"img_{i}{ext}")
-
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-
-                        except Exception as e:
-                            self.root.after(0, lambda err=e: print(f"Erro: {err}"))
-
-                elif "creditoreal" in url:
-
-                    def extrair_creditoreal(self, html, url):
-
-                        soup = BeautifulSoup(html, "html.parser")
-                        imagens = []
-
-                        def normalizar(src: str) -> str:
-
-                            src = src.strip().replace("\\/", "/")
-
-                            if src.startswith("//"):
-                                src = "https:" + src
-
-                            elif src.startswith("/"):
-                                src = urljoin(url, src)
-
-                            return src
-
-                        def valida(src: str) -> bool:
-
-                            src_lower = src.lower()
-
-                            if not any(
-                                ext in src_lower
-                                for ext in [".jpg", ".jpeg", ".png", ".webp"]
-                            ):
-                                return False
-
-                            if (
-                                "storage.googleapis.com/snapproperty_imgs/creditoreal/"
-                                in src_lower
-                            ):
-                                return True
-
-                            return any(
-                                k in src_lower for k in ["imovel", "galeria", "foto"]
-                            )
-
-                        def adicionar(src: str):
-
-                            if not src:
-                                return
-
-                            src = normalizar(src)
-
-                            if valida(src) and src not in imagens:
-                                imagens.append(src)
-
-                        def extrair_base(src: str):
-
-                            nome = os.path.basename(src.split("?", 1)[0])
-
-                            match = re.match(
-                                r"^(?P<base>.+?)(?:_(?P<tamanho>\d+))?\.(?:jpe?g|png|webp)$",
-                                nome,
-                                flags=re.IGNORECASE,
-                            )
-
-                            if not match:
-                                return nome, 0
-
-                            return match.group("base"), int(match.group("tamanho") or 0)
-
-                        def melhores(urls):
-
-                            melhores_dict = {}
-
-                            for u in urls:
-
-                                base, tamanho = extrair_base(u)
-
-                                atual = melhores_dict.get(base)
-
-                                if atual is None or tamanho > atual[0]:
-                                    melhores_dict[base] = (tamanho, u)
-
-                            return [v[1] for v in melhores_dict.values()]
-
-                        script = soup.find("script", id="__NEXT_DATA__")
-
-                        if script and script.string:
-
-                            try:
-
-                                dados = json.loads(script.string)
-
-                                imgs = (
-                                    dados.get("props", {})
-                                    .get("pageProps", {})
-                                    .get("imovel", {})
-                                    .get("images", [])
-                                )
-
-                                urls = []
-
-                                for item in imgs:
-
-                                    if isinstance(item, dict):
-
-                                        for k in ["src", "url", "imageUrl"]:
-
-                                            if item.get(k):
-                                                urls.append(normalizar(item[k]))
-
-                                    elif isinstance(item, str):
-                                        urls.append(normalizar(item))
-
-                                urls_validas = [u for u in urls if valida(u)]
-
-                                if urls_validas:
-                                    return melhores(urls_validas)
-
-                            except Exception:
-                                pass
-
-                        for img in soup.select('[aria-label="Zoom na imagem"] img'):
-                            adicionar(img.get("src"))
-                            adicionar(img.get("data-src"))
-
-                        for img in soup.find_all("img"):
-
-                            for attr in [
-                                "src",
-                                "data-src",
-                                "data-lazy",
-                                "data-original",
-                            ]:
-                                adicionar(img.get(attr))
-
-                            if img.get("srcset"):
-
-                                for parte in img.get("srcset").split(","):
-                                    adicionar(parte.strip().split(" ")[0])
-
-                        if len(imagens) < 3:
-
-                            padrao = r'https?://storage\.googleapis\.com/snapproperty_imgs/creditoreal/[^"\s>]+?\.(?:jpe?g|png|webp)(?:\?[^"\s>]*)?'
-
-                            imagens.extend(
-                                re.findall(padrao, html, flags=re.IGNORECASE)
-                            )
-
-                        return imagens
-
-                    imagens = extrair_creditoreal(html, url)
-
-                    total = len(imagens)
-
-                    self.root.after(0, lambda: self.resetar_progresso(total))
-
-                    for i, img_url in enumerate(imagens):
-
-                        try:
-
-                            print(f"Baixando: {img_url}")
-
-                            img_data = requests.get(
-                                img_url, headers=headers, timeout=10
-                            ).content
-
-                            img_path = os.path.join(imagens_path, f"img_{i}.jpg")
-
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-
-                        except Exception as e:
-
-                            print(f"Erro ao baixar: {e}")
-
-                elif "chavesnamao" in url:
-                    imagens = extrair_imagens_chavesnamao(html, url)
-
-                    if not imagens:
-                        print("Nenhuma imagem encontrada no Chaves na Mão")
-                        return
-
-                    print(f"Encontradas {len(imagens)} imagens")
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            print(f"Baixando: {img_url}")
-                            img_data = requests.get(
-                                img_url, headers=headers, timeout=10
-                            ).content
-                            img_path = os.path.join(imagens_path, f"img_{i}.jpg")
-
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-                        except Exception as e:
-                            print(f"Erro ao baixar: {e}")
-
-                elif (
-                    "multiimob.com.br" in url
-                    or "urban.imb.br" in url
-                    or "novovista.com.br" in url
-                ):
-                    imagens = extrair_imagens_multiimob(html, url)
-
-                    if not imagens:
-                        print("Nenhuma imagem encontrada")
-                        return
-
-                    print(f"Encontradas {len(imagens)} imagens")
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            print(f"Baixando: {img_url}")
-                            img_data = requests.get(
-                                img_url, headers=headers, timeout=10
-                            ).content
-                            img_path = os.path.join(imagens_path, f"img_{i}.jpg")
-
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-                        except Exception as e:
-                            print(f"Erro ao baixar: {e}")
-
-                elif "zapimoveis" in url:
-                    html_renderizado = obter_html_renderizado_zapimoveis(url)
-                    if html_renderizado:
-                        html = html_renderizado
-                        soup = BeautifulSoup(html, "html.parser")
-
-                    imagens = extrair_imagens_zapimoveis(html, url)
-
-                    if not imagens:
-                        print("Nenhuma imagem encontrada no ZAP Imóveis")
-                        return
-
-                    print(f"Encontradas {len(imagens)} imagens")
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    headers_zap = {
-                        **headers,
-                        "Referer": url,
-                        "Origin": "https://www.zapimoveis.com.br",
-                        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-                    }
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            print(f"Baixando: {img_url}")
-                            resp = requests.get(
-                                img_url, headers=headers_zap, timeout=10
-                            )
-
-                            if resp.status_code != 200:
-                                print(f"Erro ao baixar imagem: HTTP {resp.status_code}")
-                                continue
-
-                            filename = f"img_{i}.jpg"
-
-                            save_path = os.path.join(imagens_path, filename)
-
-                            with open(save_path, "wb") as f:
-                                f.write(resp.content)
-
-                            self.root.after(
-                                0, lambda p=save_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-                        except Exception as e:
-                            print(f"Erro ao baixar: {e}")
-                            continue
-                elif "imobiliariazimmer" in url:
-                    match = re.search(r"/(\d+)/", url)
-                    if not match:
-                        print("ID do imóvel não encontrado")
-                        return
-
-                    imovel_id = match.group(1)
-
-                    api = f"https://imobiliariazimmer.com.br/Services/RealEstate/JSONP/List.aspx?mode=realty&nt=2&ri={imovel_id}"
-
-                    resp = requests.get(api, headers=headers)
-                    data = resp.text
-
-                    pattern = r"https://inetsoft\.imobiliariazimmer\.com\.br/Fotos/[^\"]+\.jpg"
-                    imagens = re.findall(pattern, data)
-
-                    imagens = list(set(imagens))
-
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    print(f"Encontradas {len(imagens)} imagens")
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            print(f"Baixando: {img_url}")
-
-                            img_data = requests.get(img_url, headers=headers).content
-
-                            img_path = os.path.join(imagens_path, f"img_{i}.jpg")
-
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-
-                        except Exception as e:
-                            print(f"Erro: {e}")
-
-                elif "veronezimoveis.com.br" in url:
-                    id_match = re.search(r"/imovel/(\d+)/", url)
-                    if not id_match:
-                        print("ID do imóvel não encontrado")
-                        return
-
-                    imovel_id = id_match.group(1)
-
-                    imagens = list(
-                        dict.fromkeys(
-                            re.findall(
-                                r"https://www\.veronezimoveis\.com\.br/media/imoveis/[^\"'\s>]+?\.(?:jpe?g|png|webp)",
-                                html,
-                                flags=re.IGNORECASE,
-                            )
-                        )
-                    )
-
-                    if not imagens:
-                        print("Nenhuma imagem encontrada na página")
-                        return
-
-                    imagens = list(set(imagens))
-                    print(f"Encontradas {len(imagens)} imagens")
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            print(f"Baixando: {img_url}")
-                            img_data = requests.get(img_url, headers=headers).content
-                            img_path = os.path.join(imagens_path, f"img_{i}.jpg")
-                            with open(img_path, "wb") as f:
-                                f.write(img_data)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-                        except Exception as e:
-                            print(f"Erro ao baixar: {e}")
-                            continue
-
-                elif "quintoandar.com.br" in url:
-
-                    id_match = re.search(r"/imovel/(\d+)/", url)
-                    if not id_match:
-                        print("ID do imóvel não encontrado")
-                        return
-
-                    imovel_id = id_match.group(1)
-
-                    api_url = f"https://www.quintoandar.com.br/property/{imovel_id}/photos?variant=0"
-
-                    headers = {
-                        "User-Agent": "Mozilla/5.0",
-                        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-                        "Referer": f"https://www.quintoandar.com.br/imovel/{imovel_id}",
-                        "Origin": "https://www.quintoandar.com.br",
-                    }
-
-                    resp = requests.get(api_url, headers=headers)
-                    data = resp.json()
-
-                    imagens = []
-
-                    for foto in data:
-                        if isinstance(foto, dict):
-                            url_img = (
-                                foto.get("url")
-                                or foto.get("imageUrl")
-                                or foto.get("src")
-                            )
-
-                            if url_img:
-                                if url_img.startswith("/"):
-                                    url_img = "https://www.quintoandar.com.br" + url_img
-                                elif not url_img.startswith("http"):
-                                    url_img = (
-                                        "https://www.quintoandar.com.br/img/" + url_img
-                                    )
-                                imagens.append(url_img)
-
-                    imagens = list(dict.fromkeys(imagens))
-
-                    print(f"{len(imagens)} imagens encontradas")
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            resp = requests.get(img_url, headers=headers, timeout=10)
-
-                            if resp.status_code != 200:
-                                print(f"Erro {resp.status_code}: {img_url}")
-                                continue
-
-                            nome_arquivo = f"img_{i}.jpg"
-
-                            img_path = os.path.join(imagens_path, nome_arquivo)
-
-                            with open(img_path, "wb") as f:
-                                f.write(resp.content)
-
-                            self.root.after(
-                                0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-
-                        except Exception as e:
-                            print(f"Erro ao baixar {img_url}: {e}")
-
-                elif "guarida.com.br" in url:
-                    imovel_id_match = re.search(r"/(\d+)(?:\?|$)", url)
-                    if not imovel_id_match:
-                        print("ID do imóvel não encontrado")
-                        return
-
-                    imovel_id = imovel_id_match.group(1)
-
-                    resp = requests.get(url, headers=headers)
-                    html = resp.text
-
-                    imagens_brutas = re.findall(
-                        rf"https:(?:\\/|/)(?:\\/|/)cdn\.imoview\.com\.br(?:\\/|/)guarida(?:\\/|/)Imoveis(?:\\/|/){imovel_id}(?:\\/|/)[^\"'\s]+?\.(?:jpe?g|png|webp)(?:\?[^\"'\s]*)?",
-                        html,
-                        flags=re.IGNORECASE,
-                    )
-                    imagens = list(
-                        dict.fromkeys(
-                            img.replace("\\/", "/").replace("\\u0026", "&")
-                            for img in imagens_brutas
-                        )
-                    )
-
-                    print(f"Encontradas {len(imagens)} imagens")
-
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            resp = requests.get(img_url, headers=headers, timeout=10)
-
-                            if resp.status_code != 200:
-                                continue
-
-                            nome = f"img_{i}.jpg"
-                            caminho = f"{imagens_path}/{nome}"
-
-                            with open(caminho, "wb") as f:
-                                f.write(resp.content)
-
-                            self.root.after(
-                                0, lambda p=caminho: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-
-                        except Exception as e:
-                            print(f"Erro: {e}")
-
-                elif "imovelweb.com.br" in url or "wimoveis.com.br" in url:
-
-                    def baixar_imagens_imovelweb(url, headless=False):
-                        with sync_playwright() as p:
-                            context = p.chromium.launch_persistent_context(
-                                user_data_dir="./perfil_navegador",
-                                headless=headless,
-                                user_agent=(
-                                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                                    "Chrome/150.0.0.0 Safari/537.36"
-                                ),
-                                locale="pt-BR",
-                                viewport={"width": 1920, "height": 1080},
-                            )
-
-                            page = context.new_page()
-
-                            try:
-                                page.goto(
-                                    url, wait_until="domcontentloaded", timeout=60000
-                                )
-
-                                if "Just a moment" in page.title():
-                                    print("Aguardando Cloudflare...")
-                                    page.wait_for_function(
-                                        "() => !document.title.includes('Just a moment')",
-                                        timeout=120000,
-                                    )
-
-                                # the gallery lives in the page data; the <img>
-                                # tags themselves may be hidden or lazy
-                                page.wait_for_function(
-                                    "() => document.documentElement.innerHTML"
-                                    ".includes('imovelwebcdn.com/avisos')",
-                                    timeout=60000,
-                                )
-
-                                try:
-                                    page.wait_for_load_state(
-                                        "networkidle", timeout=15000
-                                    )
-                                except Exception:
-                                    # ads/trackers keep the network busy; the
-                                    # gallery data is already in the page
-                                    pass
-
-                                html = page.content()
-
-                            finally:
-                                context.close()
-
-                        imagens = re.findall(
-                            r'"resizeUrl1200x1200":"(https:(?:\\/\\/|//)[^"]+)"',
-                            html,
-                        )
-
-                        imagens = [
-                            img.replace("\\/", "/").split("?")[0] for img in imagens
-                        ]
-
-                        if not imagens:
-                            imagens = re.findall(
-                                r'https://[^"\']*imovelwebcdn\.com/avisos/resize/[^"\']+?/1200x1200/[^"\'/]+?\.jpe?g',
-                                html,
-                            )
-
-                        imagens = list(dict.fromkeys(imagens))
-
-                        print(f"Encontradas {len(imagens)} imagens")
-
-                        return imagens
-
-                    imagens = baixar_imagens_imovelweb(url, headless=False)
-
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    headers_img = {
-                        "User-Agent": (
-                            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                            "AppleWebKit/537.36 (KHTML, like Gecko) "
-                            "Chrome/150.0.0.0 Safari/537.36"
-                        ),
-                        "Referer": url,
-                    }
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            resp = requests.get(
-                                img_url, headers=headers_img, timeout=15
-                            )
-
-                            if resp.status_code != 200:
-                                continue
-
-                            caminho = os.path.join(imagens_path, f"img_{i}.jpg")
-
-                            with open(caminho, "wb") as f:
-                                f.write(resp.content)
-
-                            self.root.after(
-                                0, lambda p=caminho: self.adicionar_imagem_na_ui(p)
-                            )
-
-                            self.root.after(0, lambda: self.avancar_progresso(1))
-
-                        except Exception as e:
-                            print(e)
-
-                elif "foxterciaimobiliaria.com.br" in url:
-
-                    def _foxter_url_alta_resolucao(img_url: str) -> str:
-                        if img_url.startswith("http"):
-                            if "/foxter/wm/" in img_url:
-                                caminho = img_url.split("/foxter/wm/", 1)[1]
-                                return f"https://blob.foxter.com.br/rest/image/outer/1920/1/foxter/wm/{caminho}"
-
-                            return re.sub(
-                                r"/outer/\d+/", "/outer/1920/", img_url, count=1
-                            ).replace(
-                                "https://images.foxter.com.br",
-                                "https://blob.foxter.com.br",
-                            )
-
-                        return f"https://blob.foxter.com.br/rest/image/outer/1920/1/foxter/wm/{img_url.lstrip('/')}"
-
-                    imagens = []
-                    try:
-                        dados_next = json.loads(
-                            re.search(
-                                r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>',
-                                html,
-                            ).group(1)
-                        )
-                        produto = dados_next["props"]["pageProps"]["product"]
-                        imagens_data = produto.get("images", {}).get("data", [])
-
-                        imagens = [
-                            _foxter_url_alta_resolucao(item["etag"])
-                            for item in imagens_data
-                            if item.get("etag")
-                        ]
-                    except Exception:
-                        pattern = r"https://images\.foxter\.com\.br/[^\s\"']+\.jpg"
-                        imagens_brutas = list(dict.fromkeys(re.findall(pattern, html)))
-                        imagens = [
-                            _foxter_url_alta_resolucao(img_url)
-                            for img_url in imagens_brutas
-                        ]
-
-                    print(f"Encontradas {len(imagens)} imagens")
-
-                    headers_img = {
-                        "User-Agent": headers["User-Agent"],
-                        "Referer": "https://www.foxterciaimobiliaria.com.br/",
-                    }
-
-                    self.root.after(0, lambda: self.resetar_progresso(len(imagens)))
-
-                    for i, img_url in enumerate(imagens):
-                        try:
-                            print(f"Baixando: {img_url}")
-
-                            # if worker.is_cancelled:
-                            #     return
-
-                            resp = requests.get(
-                                img_url, headers=headers_img, timeout=10
-                            )
-
-                            if resp.status_code == 200:
-                                img_path = os.path.join(imagens_path, f"img_{i}.jpg")
-
-                                with open(img_path, "wb") as f:
-                                    f.write(resp.content)
-
-                                self.root.after(
-                                    0, lambda p=img_path: self.adicionar_imagem_na_ui(p)
-                                )
-
-                                self.root.after(0, lambda: self.avancar_progresso(1))
-
-                            else:
-                                print(f"Erro ao baixar imagem: HTTP {resp.status_code}")
-
-                        except Exception as e:
-                            print(f"Erro ao baixar imagem: {e}")
+                imagens, opcoes = self._listar_imagens(url, html, headers)
+                if not imagens:
+                    print("Nenhuma imagem encontrada")
+                    return
+
+                print(f"Encontradas {len(imagens)} imagens")
+                self._baixar_imagens(imagens, imagens_path, **opcoes)
 
             except Exception as e:
-
-                self.root.after(0, lambda err=str(e): print(f"Erro geral: {err}"))
+                print(f"Erro geral: {e}")
 
             finally:
-
                 if ao_terminar is not None:
                     ao_terminar()
 
         threading.Thread(target=tarefa, daemon=True).start()
 
     def adicionar_imagem_na_ui(self, caminho_imagem: str):
-
         try:
-
-            if not os.path.exists(caminho_imagem):
-
-                messagebox.showerror(
-                    "Erro", f"Arquivo não encontrado: {caminho_imagem}"
-                )
-
-                return
-
             self.carregar_imagens()
-
             if os.path.exists(caminho_imagem):
                 self.browser_imagens.selecionar_caminho(caminho_imagem)
-
+            else:
+                messagebox.showerror("Erro", f"Arquivo não encontrado: {caminho_imagem}")
         except Exception as e:
-
             messagebox.showerror("Erro", f"Erro ao adicionar imagem na UI: {e}")
 
     def resetar_progresso(self, total: int):
-
         self.progress["maximum"] = total
         self.progress["value"] = 0
 
-        self.root.update_idletasks()
-
     def avancar_progresso(self, passos: int = 1):
-
         self.progress["value"] += passos
 
-        self.root.update_idletasks()
-
     def _coletar_imagens_para_processar(self, alvos=None):
-        extensoes = (".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif", ".tiff", ".tif")
-        if not alvos:
-            alvos = [self.imagens_path]
+        extensoes = IMAGE_EXTENSIONS
+        arquivos = {}
 
-        arquivos = []
-        vistos = set()
-
-        for alvo in alvos:
+        for alvo in alvos or [self.imagens_path]:
             caminho = Path(alvo)
-            if caminho.is_file() and caminho.suffix.lower() in extensoes:
-                resolvido = str(caminho.resolve())
-                if resolvido not in vistos:
-                    vistos.add(resolvido)
-                    arquivos.append(resolvido)
-                continue
-
-            if caminho.is_dir():
+            if caminho.is_file():
+                if caminho.suffix.lower() in extensoes:
+                    arquivos.setdefault(str(caminho.resolve()), None)
+            elif caminho.is_dir():
                 for raiz, _, nomes in os.walk(caminho):
                     for nome in nomes:
                         if nome.lower().endswith(extensoes):
-                            caminho_arquivo = Path(raiz) / nome
-                            resolvido = str(caminho_arquivo.resolve())
-                            if resolvido not in vistos:
-                                vistos.add(resolvido)
-                                arquivos.append(resolvido)
+                            arquivos.setdefault(str((Path(raiz) / nome).resolve()), None)
 
-        return arquivos
+        return list(arquivos)
 
     def _destino_para_imagem(self, caminho_imagem: str):
-        origem = Path(caminho_imagem).resolve()
+        destino = Path(self.destino_path).resolve()
         try:
-            rel_dir = origem.parent.relative_to(Path(self.imagens_path).resolve())
-            destino = Path(self.destino_path).resolve()
+            rel_dir = Path(caminho_imagem).resolve().parent.relative_to(
+                Path(self.imagens_path).resolve()
+            )
             if str(rel_dir) != ".":
                 destino = destino / rel_dir
-            destino.mkdir(parents=True, exist_ok=True)
-            return destino
         except Exception:
-            destino = Path(self.destino_path).resolve()
-            destino.mkdir(parents=True, exist_ok=True)
-            return destino
+            pass
+        destino.mkdir(parents=True, exist_ok=True)
+        return destino
 
     def pintagem(self, mascara, alvos=None):
 
-        def tarefa(mascara, alvos):
+        def tarefa():
             try:
+                imagens = self._coletar_imagens_para_processar(alvos)
 
-                imagens_para_processar = self._coletar_imagens_para_processar(alvos)
-
-                if not imagens_para_processar:
+                if not imagens:
                     self.root.after(
                         0,
                         lambda: messagebox.showwarning(
@@ -2211,71 +1314,49 @@ class App:
                     )
                     return
 
+                self.root.after(0, self.resetar_progresso, len(imagens))
                 self.root.after(
-                    0, lambda: self.resetar_progresso(len(imagens_para_processar))
-                )
-                self.root.after(
-                    0,
-                    lambda: messagebox.showinfo("Info", "Iniciando remoção de logo..."),
+                    0, lambda: messagebox.showinfo("Info", "Iniciando remoção de logo...")
                 )
 
-                for caminho_imagem in imagens_para_processar:
-                    mascara_temp_path = None
+                import numpy as np
 
+                from utils.detector_logo import ler_imagem
+                from utils.removedor_logo import salvar_imagem
+
+                removedor = self.obter_removedor()
+                with Image.open(mascara) as arquivo_mascara:
+                    mascara_base = arquivo_mascara.convert("L")
+                mascaras = {}
+
+                for caminho_imagem in imagens:
                     try:
-
-                        destino_imagem = str(self._destino_para_imagem(caminho_imagem))
-                        nome_saida = os.path.basename(caminho_imagem)
-                        saida_final = os.path.join(destino_imagem, nome_saida)
-
-                        if os.path.exists(saida_final):
+                        saida = os.path.join(
+                            self._destino_para_imagem(caminho_imagem),
+                            os.path.basename(caminho_imagem),
+                        )
+                        if os.path.exists(saida):
                             print(f"Pulando {caminho_imagem} porque já foi processada.")
                             continue
 
-                        resolucao = Image.open(caminho_imagem).size
-                        mascaraObj = Image.open(mascara).resize(resolucao)
-                        mascara_temp_path = os.path.join(self.home, "mascara_temp.png")
-                        mascaraObj.save(mascara_temp_path)
-
-                        cmd = [
-                            "iopaint",
-                            "run",
-                            "--image",
-                            caminho_imagem,
-                            "--mask",
-                            mascara_temp_path,
-                            "--output",
-                            destino_imagem,
-                        ]
-
-                        self.root.after(
-                            0, lambda c=cmd: print("Executando:", " ".join(c))
-                        )
-
-                        process = subprocess.Popen(
-                            cmd,
-                            stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE,
-                            text=True,
-                        )
-
-                        stdout, stderr = process.communicate()
-
-                        if process.returncode == 0:
-                            self.root.after(0, self.carregar_destino)
-                        else:
-                            print(stderr or stdout)
-
+                        img = ler_imagem(caminho_imagem)
+                        if img is None:
+                            raise OSError("não foi possível ler a imagem")
+                        altura, largura = img.shape[:2]
+                        m = mascaras.get((largura, altura))
+                        if m is None:
+                            m = mascaras[(largura, altura)] = np.asarray(
+                                mascara_base.resize((largura, altura))
+                            )
+                        salvar_imagem(saida, removedor.remover(img, m))
                     except Exception as e:
                         print(f"Erro ao processar {caminho_imagem}: {e}")
-                        continue
                     finally:
-                        if mascara_temp_path and os.path.exists(mascara_temp_path):
-                            os.remove(mascara_temp_path)
-                        self.root.after(0, lambda: self.avancar_progresso())
+                        self.root.after(0, self.avancar_progresso)
+
+                self.root.after(0, self.carregar_destino)
 
             except Exception as e:
-
                 self.root.after(
                     0,
                     lambda erro=str(e): messagebox.showerror(
@@ -2283,17 +1364,13 @@ class App:
                     ),
                 )
 
-        threading.Thread(target=tarefa, args=(mascara, alvos), daemon=True).start()
+        threading.Thread(target=tarefa, daemon=True).start()
 
     def run(self):
         self.root.mainloop()
 
 
 if __name__ == "__main__":
-
     root = tk.Tk()
     root.geometry("1000x700")
-
-    app = App(root)
-
-    root.mainloop()
+    App(root).run()
