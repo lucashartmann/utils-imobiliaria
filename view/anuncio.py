@@ -33,7 +33,7 @@ class AnuncioApp:
         for modelo in modelos:
             self.modelo_atual.modelo = modelo
 
-            if self.modelo_atual.suporta_imagem:
+            if self.modelo_atual.suporta_imagem():
                 return
 
         self.modelo_atual.modelo = None

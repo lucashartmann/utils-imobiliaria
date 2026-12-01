@@ -77,6 +77,8 @@ class Modelo:
             return self._info_cache[self.modelo]
         try:
             info = ollama.show(self.modelo)
+            if hasattr(info, "model_dump"):
+                info = info.model_dump(by_alias=True)
             info = info if isinstance(info, dict) else {}
         except Exception as e:
             print(f"ERRO! Modelo._show_model_info {e}")
@@ -95,7 +97,7 @@ class Modelo:
 
         candidatos = []
 
-        model_info = info.get("model_info", {}) if isinstance(
+        model_info = (info.get("model_info", {}) or {}) if isinstance(
             info, dict) else {}
         for key, value in model_info.items():
             key_lower = str(key).lower()
@@ -105,7 +107,7 @@ class Modelo:
                 except Exception:
                     pass
 
-        parameters = info.get("parameters", "")
+        parameters = info.get("parameters") or ""
         if isinstance(parameters, str):
             for match in re.findall(r"(?:num_ctx|context_length|max_context)\s+(\d+)", parameters, flags=re.IGNORECASE):
                 try:
@@ -113,7 +115,7 @@ class Modelo:
                 except Exception:
                     pass
 
-        options = info.get("options", {}) if isinstance(info, dict) else {}
+        options = (info.get("options", {}) or {}) if isinstance(info, dict) else {}
         if isinstance(options, dict):
             for key in ["num_ctx", "context_length", "max_context"]:
                 if key in options:
@@ -130,17 +132,16 @@ class Modelo:
     def suporta_imagem(self) -> bool:
         info = self._show_model_info()
 
-        capacidades = info.get(
-            "capabilities", []) if isinstance(info, dict) else []
+        capacidades = (info.get("capabilities", []) or []) if isinstance(info, dict) else []
         if isinstance(capacidades, list):
             caps = {str(c).lower() for c in capacidades}
             if "vision" in caps or "image" in caps or "multimodal" in caps:
                 return True
 
-        details = info.get("details", {}) if isinstance(info, dict) else {}
+        details = (info.get("details", {}) or {}) if isinstance(info, dict) else {}
         family = str(details.get("family", "")).lower()
-        families = [str(f).lower() for f in details.get("families", [])] if isinstance(
-            details.get("families", []), list) else []
+        families = [str(f).lower() for f in (details.get("families") or [])] if isinstance(
+            (details.get("families") or []), list) else []
         if any("clip" in f or "vision" in f for f in [family] + families):
             return True
 
