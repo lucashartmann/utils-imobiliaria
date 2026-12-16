@@ -4,6 +4,7 @@ import hashlib
 import os
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 
@@ -215,7 +216,21 @@ def _ncc(logo: Logo, gx: np.ndarray, gy: np.ndarray) -> float:
 
 
 def _campo(gx: np.ndarray, gy: np.ndarray) -> np.ndarray:
-    return np.dstack([gx, gy, np.zeros_like(gx)])
+    # Two channels only: an all-zero third channel adds nothing to TM_CCORR_NORMED
+    # (same result, bit for bit) but costs ~30% more matchTemplate time.
+    return np.dstack([gx, gy])
+
+
+_pool: Optional[ThreadPoolExecutor] = None
+
+
+def _executor() -> ThreadPoolExecutor:
+    # matchTemplate releases the GIL, so matching the photos of a group in parallel
+    # scales with the cores. Created on first use and reused across calls.
+    global _pool
+    if _pool is None:
+        _pool = ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 1))
+    return _pool
 
 
 def _reduzir(a: np.ndarray) -> np.ndarray:
@@ -244,9 +259,12 @@ def _respostas(campos: list[np.ndarray], tgx, tgy, escala: float):
         cv2.resize(tgx, (nw, nh), interpolation=interp),
         cv2.resize(tgy, (nw, nh), interpolation=interp),
     )
-    resposta = cv2.matchTemplate(campos[0], modelo, cv2.TM_CCORR_NORMED)
-    for campo in campos[1:]:
-        resposta += cv2.matchTemplate(campo, modelo, cv2.TM_CCORR_NORMED)
+    parciais = _executor().map(
+        lambda campo: cv2.matchTemplate(campo, modelo, cv2.TM_CCORR_NORMED), campos
+    )
+    resposta = next(parciais)
+    for parcial in parciais:
+        resposta += parcial
     resposta /= len(campos)
     _, valor, _, (px, py) = cv2.minMaxLoc(resposta)
     mediana = float(np.median(resposta))
