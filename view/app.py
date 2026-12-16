@@ -12,16 +12,12 @@ from tkinter import messagebox, ttk
 from typing import Optional
 from urllib.parse import parse_qs, unquote, urljoin, urlparse
 
-import requests
-from bs4 import BeautifulSoup
 from PIL import Image, ImageTk
 
-from utils.azenha import extrair_imagens_azenha
-from utils.chavesnamao import extrair_imagens_chavesnamao
-from utils.multiimob import extrair_imagens_multiimob
+# requests, bs4 and the site extractors that depend on them are imported where
+# they are used: they cost ~0.3 s at startup and are only needed to download.
 from utils.navegador import USER_AGENT, obter_html_renderizado
 from utils.selecionar_arquivos import selecionar_arquivos
-from utils.zapimoveis import extrair_imagens_zapimoveis
 from view.automatico import AbaAutomatico
 from view import icones
 from view.tema import Tema, caminho_config
@@ -68,6 +64,8 @@ def _absoluta(url_imagem: str, pagina_url: str) -> str:
 
 
 def extrair_imagens_auxiliadora(html: str, pagina_url: str):
+    from bs4 import BeautifulSoup
+
     soup = BeautifulSoup(html, "html.parser")
     candidatos = {}
     imovel_match = re.search(r"/imovel/venda/(\d+)/", pagina_url)
@@ -195,6 +193,8 @@ def extrair_imagens_vivareal(html: str, url: str):
 
 
 def extrair_imagens_creditoreal(html: str, url: str):
+    from bs4 import BeautifulSoup
+
     soup = BeautifulSoup(html, "html.parser")
     imagens = []
 
@@ -334,6 +334,8 @@ def extrair_imagens_foxter(html: str, url: str):
 
 
 def obter_imagens_zimmer(url: str, headers: dict):
+    import requests
+
     match = re.search(r"/(\d+)/", url)
     if not match:
         print("ID do imóvel não encontrado")
@@ -346,6 +348,8 @@ def obter_imagens_zimmer(url: str, headers: dict):
 
 
 def obter_imagens_quintoandar(url: str):
+    import requests
+
     id_match = re.search(r"/imovel/(\d+)/", url)
     if not id_match:
         print("ID do imóvel não encontrado")
@@ -1182,6 +1186,11 @@ class App:
                     messagebox.showerror("Erro", str(e))
 
     def _listar_imagens(self, url, html, headers):
+        from utils.azenha import extrair_imagens_azenha
+        from utils.chavesnamao import extrair_imagens_chavesnamao
+        from utils.multiimob import extrair_imagens_multiimob
+        from utils.zapimoveis import extrair_imagens_zapimoveis
+
         padrao = {"headers": headers}
         imagem_ok = {"headers": headers, "validar": _resposta_imagem}
         com_referer = {**headers, "Referer": url, "Accept": ACCEPT_IMAGEM}
@@ -1241,6 +1250,8 @@ class App:
         return [], padrao
 
     def _baixar_imagens(self, imagens, pasta, headers, timeout=10, validar=None, extensao=None):
+        import requests
+
         self.root.after(0, self.resetar_progresso, len(imagens))
         local = threading.local()
 
@@ -1278,6 +1289,8 @@ class App:
             headers = {"User-Agent": USER_AGENT}
 
             try:
+                import requests
+
                 html = requests.get(url, headers=headers, timeout=30).text
 
                 nome_pasta = pasta if pasta is not None else self.nome_pasta.get().strip()
