@@ -29,6 +29,14 @@ and the table shows the median.
    `_baixar_imagens` gave the same URLs and the same files before and after for Auxiliadora,
    Crédito Real, Zimmer, Azenha, Chaves na Mão and Multiimob URLs.
 
+   End-to-end check: a script built the real `App` window under `root.mainloop()`, with
+   `requests.get` and `requests.Session.get` mocked. It ran `App.extracao` for the same six URLs
+   on the old code (`ed93786`) and on the new code (`62cd29b`). Both gave the same progress bar
+   values, image-tree items and downloaded files (4 images in 3 folders), with no exceptions. The
+   window was closed at the end. The harness must run under `mainloop()`: `extracao` calls
+   `root.after` from a worker thread, which Tkinter rejects when the window is only pumped with
+   `root.update()`.
+
 ### Method
 
 - Logo detection: a script that calls `detectar_logos(fotos, pasta_biblioteca=<temp copy of Logos/>)`
